@@ -146,6 +146,11 @@ public class PlayerAlly extends DirectableAlly {
 			//an auto-walk or action in progress would fight player 2's orders
 			if (Dungeon.hero != null) {
 				Dungeon.hero.interrupt();
+				//release the hero's input park. The actor thread sleeps on
+				//the parked hero and the render thread only wakes it once
+				//Actor.current is null, which only next() achieves. Without
+				//this the ally's turns never arrive and the game freezes.
+				Dungeon.hero.next();
 			}
 			GLog.i(Messages.get(PlayerAlly.class, "control_on"));
 			//camera follows the ally from the moment it parks for input (see act),
