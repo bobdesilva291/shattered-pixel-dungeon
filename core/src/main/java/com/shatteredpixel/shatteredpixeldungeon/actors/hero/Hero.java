@@ -79,6 +79,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Monk;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Snake;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Imp;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 import com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter;
 import com.shatteredpixel.shatteredpixeldungeon.effects.FloatingText;
 import com.shatteredpixel.shatteredpixeldungeon.effects.Speck;
@@ -882,6 +883,14 @@ public class Hero extends Char {
 			if (resting) {
 				spendConstant( TIME_TO_REST );
 				next();
+			} else if (PlayerAlly.allyControlled()) {
+				//multiplayer fork (phase 2): while player 2's character is
+				//the controlled one, the hero holds position and lets time
+				//pass instead of parking for input. Parking here would block
+				//the actor thread on the hero, and player 2's character
+				//would never get a turn.
+				busy();
+				spendAndNext( TICK );
 			} else {
 				ready();
 			}
