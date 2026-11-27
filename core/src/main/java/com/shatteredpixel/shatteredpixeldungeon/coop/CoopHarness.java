@@ -147,7 +147,7 @@ public class CoopHarness {
 			return;
 		}
 
-		writeLine("idx=0 order=START hash=" + stateHash());
+		writeLine("idx=0 order=START " + stateReport());
 
 		List<String> script = new ArrayList<>();
 		try (BufferedReader reader = new BufferedReader(new FileReader(System.getenv("COOP_HARNESS")))) {
@@ -168,7 +168,7 @@ public class CoopHarness {
 			if (!runOrder(idx, line)) {
 				return; //a TIMEOUT line has already been written
 			}
-			writeLine("idx=" + idx + " order=" + line + " hash=" + stateHash());
+			writeLine("idx=" + idx + " order=" + line + " " + stateReport());
 		}
 		writeLine("DONE");
 	}
@@ -298,7 +298,15 @@ public class CoopHarness {
 	// advances it identically on every instance.
 	//***
 
-	private static String stateHash() {
+	//the canonical state string plus its hash. The string itself is
+	//written to the output (not just the hash) so that when two
+	//instances diverge, the differing fields are directly visible.
+	private static String stateReport() {
+		String state = canonicalState();
+		return "state=" + state + " hash=" + sha256Hex(state);
+	}
+
+	private static String canonicalState() {
 		StringBuilder sb = new StringBuilder();
 		try {
 			sb.append(Dungeon.seed).append('|');
@@ -367,7 +375,7 @@ public class CoopHarness {
 			//a mismatching error marker is itself a divergence signal
 			sb.append("HASH-ERROR:").append(e.getClass().getSimpleName());
 		}
-		return sha256Hex(sb.toString());
+		return sb.toString();
 	}
 
 	private static String buffNames(Char ch) {
@@ -434,8 +442,10 @@ public class CoopHarness {
 					writer.newLine();
 					writer.flush();
 				}
-			} catch (Exception ignored) {
-				//the harness has nowhere useful to report this to
+			} catch (Exception e) {
+				//never swallow this silently: a lost output file makes a
+				//whole test run worthless (learned in the first spike run)
+				System.out.println("CoopHarness: FAILED to write output line: " + e);
 			}
 		}
 	}
