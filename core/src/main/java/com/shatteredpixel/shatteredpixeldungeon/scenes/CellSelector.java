@@ -411,7 +411,12 @@ public class CellSelector extends ScrollArea {
 		//multiplayer fork (phase 2): if player 2's character is the controlled
 		//character, movement keys drive it instead of the hero
 		PlayerAlly ally = PlayerAlly.findAlly();
-		if (ally != null && ally.isControlled()){
+		//keys only steer the ally while it is parked waiting for input, the
+		//same discipline as the hero's ready flag below. Without this gate a
+		//single key tap queues two steps: the key-down and key-release/hold
+		//paths both fire, and the second computes its target from the ally's
+		//already-updated position.
+		if (ally != null && ally.isControlled() && ally.isAwaitingInput()){
 
 			if (GameScene.cancelCellSelector()){
 				return false;

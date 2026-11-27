@@ -901,12 +901,26 @@ public class Dungeon {
 	}
 
 	//default to recomputing based on max hero vision, in case vision just shrank/grew
-	public static void observe(){
-		int dist = Math.max(Dungeon.hero.viewDistance, 8);
-		dist *= 1f + 0.25f*Dungeon.hero.pointsInTalent(Talent.FARSIGHT);
+	//multiplayer fork: the character the player is currently looking
+	//through. Normally the hero, but while player 2's character is
+	//controlled the game's field of view is that character's instead.
+	public static Char viewer(){
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally != null && ally.isControlled() && ally.isAlive()){
+			return ally;
+		}
+		return hero;
+	}
 
-		if (Dungeon.hero.buff(MagicalSight.class) != null){
-			dist = Math.max( dist, MagicalSight.DISTANCE );
+	public static void observe(){
+		Char viewer = viewer();
+		int dist = Math.max(viewer.viewDistance, 8);
+		if (viewer == hero) {
+			dist *= 1f + 0.25f*Dungeon.hero.pointsInTalent(Talent.FARSIGHT);
+
+			if (Dungeon.hero.buff(MagicalSight.class) != null){
+				dist = Math.max( dist, MagicalSight.DISTANCE );
+			}
 		}
 
 		observe( dist+1 );
@@ -917,11 +931,13 @@ public class Dungeon {
 		if (level == null) {
 			return;
 		}
-		
-		level.updateFieldOfView(hero, level.heroFOV);
 
-		int x = hero.pos % level.width();
-		int y = hero.pos / level.width();
+		Char viewer = viewer();
+
+		level.updateFieldOfView(viewer, level.heroFOV);
+
+		int x = viewer.pos % level.width();
+		int y = viewer.pos / level.width();
 	
 		//left, right, top, bottom
 		int l = Math.max( 0, x - dist );
@@ -941,7 +957,7 @@ public class Dungeon {
 
 		//always visit adjacent tiles, even if they aren't seen
 		for (int i : PathFinder.NEIGHBOURS9){
-			level.visited[hero.pos+i] = true;
+			level.visited[viewer.pos+i] = true;
 		}
 	
 		GameScene.updateFog(l, t, width, height);

@@ -30,6 +30,7 @@ import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.items.Item;
 import com.shatteredpixel.shatteredpixeldungeon.levels.Level;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
+import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.PlayerAllySprite;
 import com.shatteredpixel.shatteredpixeldungeon.utils.GLog;
 import com.watabou.noosa.Camera;
@@ -172,6 +173,17 @@ public class PlayerAlly extends DirectableAlly {
 				}
 			}
 		}
+
+		//the view belongs to the newly controlled character right away.
+		//Full fog redraw, not just the area around the new viewer: the old
+		//viewer's lit area may be far away and has to go dark again.
+		if (Dungeon.level != null && Dungeon.hero != null) {
+			Dungeon.observe();
+			GameScene.updateFog();
+			if (value && ally != null) {
+				ally.lastVisionPos = ally.pos;
+			}
+		}
 	}
 
 	public static void toggleControl() {
@@ -189,6 +201,19 @@ public class PlayerAlly extends DirectableAlly {
 	private volatile Char targetEnemy = null;
 	private volatile boolean waitQueued = false;
 	private volatile boolean awaitingInput = false;
+
+	//position the game's field of view was last refreshed from, while this
+	//character is the viewer (see Dungeon.viewer)
+	private int lastVisionPos = -1;
+
+	//while controlled, the game's field of view belongs to this character:
+	//refresh it as it moves, the same upkeep the hero gets on his turns
+	private void refreshVision() {
+		if (controlled && isAlive() && Dungeon.level != null) {
+			lastVisionPos = pos;
+			Dungeon.observe();
+		}
+	}
 
 	public boolean isAwaitingInput() {
 		return awaitingInput;
@@ -269,7 +294,9 @@ public class PlayerAlly extends DirectableAlly {
 				int oldPos = pos;
 				if (getCloser(enemy.pos)) {
 					spend(1 / speed());
-					return moveSprite(oldPos, pos);
+					boolean moved = moveSprite(oldPos, pos);
+					refreshVision();
+					return moved;
 				} else {
 					//can't get closer right now, hold position but keep the order
 					spend(TICK);
@@ -288,6 +315,7 @@ public class PlayerAlly extends DirectableAlly {
 				if (getCloser(targetCell)) {
 					spend(1 / speed());
 					boolean moved = moveSprite(oldPos, pos);
+					refreshVision();
 					if (pos == targetCell) {
 						targetCell = -1;
 						tryPickUp();
@@ -303,6 +331,11 @@ public class PlayerAlly extends DirectableAlly {
 		}
 
 		if (controlled) {
+			//in case our position changed without a step of ours (a push,
+			//a teleport), make sure the view is ours before we park
+			if (pos != lastVisionPos) {
+				refreshVision();
+			}
 			//park until the player gives this character an order, exactly how
 			//the hero waits: return false without spending any time, input
 			//queues an order and calls next() to resume the actor thread
