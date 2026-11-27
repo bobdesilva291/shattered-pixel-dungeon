@@ -84,6 +84,9 @@ public class SPDAction extends GameAction {
 
 	public static final GameAction CYCLE        = new SPDAction("cycle");
 
+	//multiplayer fork (phase 2): toggle control between the hero and player 2
+	public static final GameAction SWITCH_CHAR  = new SPDAction("switch_char");
+
 	public static final GameAction HERO_INFO    = new SPDAction("hero_info");
 	public static final GameAction JOURNAL      = new SPDAction("journal");
 
@@ -136,6 +139,7 @@ public class SPDAction extends GameAction {
 
 		defaultBindings.put( Input.Keys.Q,              SPDAction.TAG_ATTACK );
 		defaultBindings.put( Input.Keys.TAB,            SPDAction.CYCLE);
+		defaultBindings.put( Input.Keys.G,              SPDAction.SWITCH_CHAR );
 		defaultBindings.put( Input.Keys.X,              SPDAction.TAG_ACTION );
 		defaultBindings.put( Input.Keys.C,              SPDAction.TAG_LOOT );
 		defaultBindings.put( Input.Keys.ENTER,          SPDAction.TAG_LOOT );

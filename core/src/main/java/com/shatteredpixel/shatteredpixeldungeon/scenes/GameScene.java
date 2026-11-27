@@ -43,6 +43,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.DemonSpawner;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Ghoul;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Snake;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 import com.shatteredpixel.shatteredpixeldungeon.effects.BannerSprites;
 import com.shatteredpixel.shatteredpixeldungeon.effects.BlobEmitter;
 import com.shatteredpixel.shatteredpixeldungeon.effects.CheckedCell;
@@ -101,6 +102,7 @@ import com.shatteredpixel.shatteredpixeldungeon.ui.Icons;
 import com.shatteredpixel.shatteredpixeldungeon.ui.InventoryPane;
 import com.shatteredpixel.shatteredpixeldungeon.ui.LootIndicator;
 import com.shatteredpixel.shatteredpixeldungeon.ui.MenuPane;
+import com.shatteredpixel.shatteredpixeldungeon.ui.Button;
 import com.shatteredpixel.shatteredpixeldungeon.ui.QuickSlotButton;
 import com.shatteredpixel.shatteredpixeldungeon.ui.ResumeIndicator;
 import com.shatteredpixel.shatteredpixeldungeon.ui.RightClickMenu;
@@ -127,6 +129,7 @@ import com.shatteredpixel.shatteredpixeldungeon.windows.WndResurrect;
 import com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade;
 import com.watabou.gltextures.TextureCache;
 import com.watabou.input.ControllerHandler;
+import com.watabou.input.GameAction;
 import com.watabou.input.KeyBindings;
 import com.watabou.input.PointerEvent;
 import com.watabou.noosa.Camera;
@@ -520,6 +523,20 @@ public class GameScene extends PixelScene {
 		toolbar = new Toolbar();
 		toolbar.camera = uiCamera;
 		add( toolbar );
+
+		//multiplayer fork (phase 2): hidden button for the control-toggle key,
+		//same pattern as the toolbar's hidden wait/rest buttons
+		add(new Button() {
+			@Override
+			protected void onClick() {
+				PlayerAlly.toggleControl();
+			}
+
+			@Override
+			public GameAction keyAction() {
+				return SPDAction.SWITCH_CHAR;
+			}
+		});
 
 		if (uiSize == 2) {
 			inventory = new InventoryPane();
@@ -935,7 +952,8 @@ public class GameScene extends PixelScene {
 
 		}
 
-		cellSelector.enable(Dungeon.hero.ready);
+		//also enable input while player 2's character is parked waiting for orders
+		cellSelector.enable(Dungeon.hero.ready || PlayerAlly.allyAwaitingInput());
 
 		if (!toDestroy.isEmpty()) {
 			for (Gizmo g : toDestroy) {
@@ -1818,6 +1836,23 @@ public class GameScene extends PixelScene {
 	private static final CellSelector.Listener defaultCellListener = new CellSelector.Listener() {
 		@Override
 		public void onSelect( Integer cell ) {
+			//multiplayer fork (phase 2): route clicks for player 2's character
+			if (cell != null) {
+				PlayerAlly ally = PlayerAlly.findAlly();
+				if (ally != null && ally.isAlive()) {
+					if (ally.isAwaitingInput()) {
+						//player 2's character is waiting for orders, this click is for it
+						if (ally.handleCell( cell )) {
+							ally.next();
+						}
+						return;
+					} else if (!ally.isControlled() && cell == ally.pos && Dungeon.hero.ready) {
+						//clicking player 2's character switches control to it
+						PlayerAlly.setControlled( true );
+						return;
+					}
+				}
+			}
 			if (Dungeon.hero.handle( cell )) {
 				Dungeon.hero.next();
 			}

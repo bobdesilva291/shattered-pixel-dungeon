@@ -27,6 +27,7 @@ import com.shatteredpixel.shatteredpixeldungeon.SPDSettings;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.tiles.DungeonTilemap;
 import com.watabou.input.ControllerHandler;
@@ -150,7 +151,8 @@ public class CellSelector extends ScrollArea {
 	}
 	
 	public void select( int cell, int button ) {
-		if (enabled && Dungeon.hero.ready && !GameScene.interfaceBlockingHero()
+		//input is also accepted while player 2's character waits for orders
+		if (enabled && (Dungeon.hero.ready || PlayerAlly.allyAwaitingInput()) && !GameScene.interfaceBlockingHero()
 				&& listener != null && cell != -1) {
 
 			switch (button){
@@ -278,6 +280,17 @@ public class CellSelector extends ScrollArea {
 			GameAction action = KeyBindings.getActionForKey( event );
 			if (!event.pressed){
 
+				//player 2's character waits via the same wait keys as the hero
+				if ((action == SPDAction.WAIT || action == SPDAction.WAIT_OR_PICKUP)
+						&& PlayerAlly.allyAwaitingInput()) {
+					PlayerAlly ally = PlayerAlly.findAlly();
+					if (ally != null) {
+						ally.queueWait();
+						ally.next();
+					}
+					return true;
+				}
+
 				if (action == SPDAction.ZOOM_IN){
 					zoom( camera.zoom+1 );
 					mouseZoom = camera.zoom;
@@ -384,7 +397,7 @@ public class CellSelector extends ScrollArea {
 
 		if ((heldAction1 == SPDAction.NONE && leftStickAction == SPDAction.NONE)){
 			lastCellMoved = -1;
-		} else if (Dungeon.hero.ready){
+		} else if (Dungeon.hero.ready || PlayerAlly.allyAwaitingInput()){
 			processKeyHold();
 		}
 	}
@@ -393,6 +406,36 @@ public class CellSelector extends ScrollArea {
 	private int lastCellMoved = 0;
 
 	private boolean moveFromActions(GameAction... actions){
+		//multiplayer fork (phase 2): if player 2's character is waiting for
+		//orders, movement keys drive it instead of the hero
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally != null && ally.isAwaitingInput()){
+
+			if (GameScene.cancelCellSelector()){
+				return false;
+			}
+
+			Point direction = new Point();
+			for (GameAction action : actions) {
+				direction.offset(directionFromAction(action));
+			}
+			int cell = ally.pos;
+			//clamp to adjacent values (-1 to +1)
+			cell += GameMath.gate(-1, direction.x, +1);
+			cell += GameMath.gate(-1, direction.y, +1) * Dungeon.level.width();
+
+			if (cell != ally.pos && cell != lastCellMoved){
+				lastCellMoved = cell;
+				if (ally.handleCell( cell )) {
+					ally.next();
+				}
+				return true;
+
+			} else {
+				return false;
+			}
+		}
+
 		if (Dungeon.hero == null || !Dungeon.hero.ready){
 			return false;
 		}
@@ -462,16 +505,21 @@ public class CellSelector extends ScrollArea {
 	}
 
 	public void processKeyHold() {
+		//when player 2's character is waiting for orders, don't touch hero.ready:
+		//moveFromActions routes the movement to the ally instead
+		boolean allyInput = PlayerAlly.allyAwaitingInput();
 		//prioritize moving by controller stick over moving via keys
 		if (!directionFromAction(leftStickAction).isZero() && heldDelay < 0) {
-			enabled = Dungeon.hero.ready = true;
+			enabled = true;
+			if (!allyInput) Dungeon.hero.ready = true;
 			Dungeon.observe();
 			if (moveFromActions(leftStickAction)) {
 				Dungeon.hero.ready = false;
 			}
 		} else if (!(directionFromAction(heldAction1).offset(directionFromAction(heldAction2)).isZero())
 				&& heldDelay <= 0){
-			enabled = Dungeon.hero.ready = true;
+			enabled = true;
+			if (!allyInput) Dungeon.hero.ready = true;
 			Dungeon.observe();
 			if (moveFromActions(heldAction1, heldAction2)) {
 				Dungeon.hero.ready = false;

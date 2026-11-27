@@ -42,6 +42,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Blacksmith;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Ghost;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Imp;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Wandmaker;
 import com.shatteredpixel.shatteredpixeldungeon.items.Amulet;
 import com.shatteredpixel.shatteredpixeldungeon.items.Generator;
@@ -254,6 +255,7 @@ public class Dungeon {
 		Random.resetGenerators();
 		
 		Statistics.reset();
+		PlayerAlly.resetForNewRun();
 		Notes.reset();
 
 		quickslot.reset();
@@ -485,6 +487,11 @@ public class Dungeon {
 		}
 
 		Mob.restoreAllies( level, pos );
+
+		//multiplayer fork (phase 2): make sure player 2's character is on this
+		//floor. It is carried between floors by hold/restoreAllies above and is
+		//saved with the level's mobs, so this only creates it when it's missing.
+		PlayerAlly.spawnIfNeeded( level, pos );
 
 		Actor.init();
 
