@@ -24,10 +24,12 @@ package com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Hunger;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.items.Item;
+import com.shatteredpixel.shatteredpixeldungeon.items.armor.glyphs.Viscosity;
 import com.shatteredpixel.shatteredpixeldungeon.levels.Level;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
@@ -258,15 +260,25 @@ public class PlayerAlly extends DirectableAlly {
 		return true;
 	}
 
+	//the ally's equivalent of the hero's damageInterrupt + interrupt():
+	//an attack on this character cancels its queued move, so the player
+	//can react instead of watching player 2 walk on through an ambush.
+	//Attack orders are never cancelled, same as the hero's attack action
+	//surviving a hit. Called from Char.hit on every attack attempt
+	//(landed or whiffed, exactly like the hero) and from damage() below.
+	public void interruptMove() {
+		if (controlled && targetCell != -1) {
+			targetCell = -1;
+		}
+	}
+
 	@Override
 	public void damage(int dmg, Object src) {
 		super.damage(dmg, src);
-		//mirror the hero's damage interrupt: being hit cancels a queued
-		//move, so the player can react instead of watching player 2 walk
-		//on through an ambush. Attack orders are not cancelled, same as
-		//the hero's attack action surviving a hit.
-		if (controlled && targetCell != -1) {
-			targetCell = -1;
+		//damage from non-attack sources (fire, traps, and so on) also
+		//interrupts, with the same exceptions Hero.damage makes
+		if (!(src instanceof Hunger || src instanceof Viscosity.DeferedDamage)) {
+			interruptMove();
 		}
 	}
 
