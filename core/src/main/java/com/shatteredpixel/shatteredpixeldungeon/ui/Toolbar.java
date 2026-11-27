@@ -23,6 +23,8 @@ package com.shatteredpixel.shatteredpixeldungeon.ui;
 
 import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
+import com.shatteredpixel.shatteredpixeldungeon.utils.GLog;
 import com.shatteredpixel.shatteredpixeldungeon.QuickSlot;
 import com.shatteredpixel.shatteredpixeldungeon.SPDAction;
 import com.shatteredpixel.shatteredpixeldungeon.SPDSettings;
@@ -198,6 +200,14 @@ public class Toolbar extends Component {
 		add(btnWait = new Tool(24, 0, 20, 26) {
 			@Override
 			protected void onClick() {
+				//multiplayer fork (phase 3): in an online session the
+				//wait button is an order for the local character, sent
+				//through the lockstep pipeline (the hero's WAIT key also
+				//routes through this button)
+				if (CoopSession.active) {
+					CoopSession.submitLocalInput("WAIT", -1);
+					return;
+				}
 				if (Dungeon.hero != null &&  Dungeon.hero.ready && !GameScene.cancel()) {
 					examining = false;
 					Dungeon.hero.rest(false);
@@ -220,6 +230,13 @@ public class Toolbar extends Component {
 			}
 
 			protected boolean onLongClick() {
+				//multiplayer fork (phase 3): no resting in online
+				//sessions, it would advance one simulation on its own.
+				//A long press just waits one turn, like a click.
+				if (CoopSession.active) {
+					CoopSession.submitLocalInput("WAIT", -1);
+					return true;
+				}
 				if (Dungeon.hero != null && Dungeon.hero.ready && !GameScene.cancel()) {
 					examining = false;
 					Dungeon.hero.rest(true);
@@ -233,6 +250,11 @@ public class Toolbar extends Component {
 		add(new Button(){
 			@Override
 			protected void onClick() {
+				//multiplayer fork (phase 3): see btnWait.onLongClick
+				if (CoopSession.active) {
+					CoopSession.submitLocalInput("WAIT", -1);
+					return;
+				}
 				if (Dungeon.hero != null && Dungeon.hero.ready && !GameScene.cancel()) {
 					examining = false;
 					Dungeon.hero.rest(true);
@@ -250,6 +272,13 @@ public class Toolbar extends Component {
 		add(new Button(){
 			@Override
 			protected void onClick() {
+				//multiplayer fork (phase 3): in an online session this
+				//is just a wait order for the local character (picking
+				//up by standing still isn't supported online yet)
+				if (CoopSession.active) {
+					CoopSession.submitLocalInput("WAIT", -1);
+					return;
+				}
 				if (Dungeon.hero != null && Dungeon.hero.ready && !GameScene.cancel()) {
 					Dungeon.hero.waitOrPickup = true;
 					if ((Dungeon.level.heaps.get(Dungeon.hero.pos) != null || Dungeon.hero.canSelfTrample())
@@ -270,6 +299,11 @@ public class Toolbar extends Component {
 			}
 
 			protected boolean onLongClick() {
+				//multiplayer fork (phase 3): see the onClick above
+				if (CoopSession.active) {
+					CoopSession.submitLocalInput("WAIT", -1);
+					return true;
+				}
 				if (Dungeon.hero != null && Dungeon.hero.ready && !GameScene.cancel()) {
 					examining = false;
 					Dungeon.hero.rest(true);
@@ -293,7 +327,14 @@ public class Toolbar extends Component {
 						examining = true;
 					} else if (examining) {
 						informer.onSelect(null);
-						Dungeon.hero.search(true);
+						//multiplayer fork (phase 3): searching spends a
+						//turn, so it can't be done locally in an online
+						//session (examining itself is read-only and fine)
+						if (CoopSession.active) {
+							GLog.w("Searching isn't available in online play yet.");
+						} else {
+							Dungeon.hero.search(true);
+						}
 					}
 				}
 			}

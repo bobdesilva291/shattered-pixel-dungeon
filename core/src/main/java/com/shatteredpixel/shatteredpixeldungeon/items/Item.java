@@ -24,6 +24,8 @@ package com.shatteredpixel.shatteredpixeldungeon.items;
 import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Badges;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
+import com.shatteredpixel.shatteredpixeldungeon.utils.GLog;
 import com.shatteredpixel.shatteredpixeldungeon.Statistics;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
@@ -155,6 +157,17 @@ public class Item implements Bundlable {
 	}
 	
 	public void execute( Hero hero, String action ) {
+
+		//multiplayer fork (phase 3): using an item changes the
+		//simulation locally, so it is blocked during an online session
+		//until item use goes through the lockstep pipeline. This is the
+		//central entry point: the backpack, quickslots, and item menus
+		//all route through here. (Walking onto an item to pick it up
+		//does not, and stays allowed.)
+		if (CoopSession.active) {
+			GLog.w("Item use isn't available in online play yet.");
+			return;
+		}
 
 		GameScene.cancel();
 		curUser = hero;

@@ -28,6 +28,7 @@ import com.shatteredpixel.shatteredpixeldungeon.Chrome;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.GamesInProgress;
 import com.shatteredpixel.shatteredpixeldungeon.coop.CoopHarness;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.Rankings;
 import com.shatteredpixel.shatteredpixeldungeon.SPDAction;
 import com.shatteredpixel.shatteredpixeldungeon.SPDSettings;
@@ -532,6 +533,12 @@ public class GameScene extends PixelScene {
 		add(new Button() {
 			@Override
 			protected void onClick() {
+				//multiplayer fork (phase 3): in an online session the
+				//order applier owns control switching, so the key is inert
+				if (CoopSession.active) {
+					CoopSession.notePartnerTap();
+					return;
+				}
 				PlayerAlly.toggleControl();
 			}
 
@@ -780,9 +787,13 @@ public class GameScene extends PixelScene {
 		//multiplayer fork (phase 2): the first time a run's player 2 character
 		//is around and no class has been picked yet, offer the class choice
 		//once. Same end-of-create window pattern as the trinket window above.
+		//multiplayer fork (phase 3): in an online session the host never
+		//sees this window (player 2's player picks on the guest client
+		//and the choice is sent over), the guest sees it as usual.
 		PlayerAlly ally = PlayerAlly.findAlly();
 		if (ally != null && ally.isAlive()
-				&& PlayerAlly.chosenClass == null && !PlayerAlly.classChoiceOffered){
+				&& PlayerAlly.chosenClass == null && !PlayerAlly.classChoiceOffered
+				&& !CoopSession.isHost()){
 			PlayerAlly.classChoiceOffered = true;
 			String[] classNames = new String[HeroClass.values().length];
 			for (int i = 0; i < classNames.length; i++) {
@@ -800,6 +811,9 @@ public class GameScene extends PixelScene {
 						((PlayerAllySprite) currentAlly.sprite).refreshAppearance();
 					}
 					GLog.i(Messages.get(PlayerAlly.class, "class_chosen"), PlayerAlly.chosenClass.title());
+					//multiplayer fork (phase 3): on a guest client this
+					//also tells the host, so both show the same class
+					CoopSession.sendAllyClass(PlayerAlly.chosenClass);
 				}
 			});
 		}
@@ -807,6 +821,11 @@ public class GameScene extends PixelScene {
 		//multiplayer fork (phase 3): starts the co-op determinism harness
 		//driver, if the harness is enabled
 		CoopHarness.onGameSceneCreate();
+
+		//multiplayer fork (phase 3): online session bookkeeping for a
+		//fresh scene (reseeds the RNG, starts the order applier, and
+		//tells a waiting guest to start)
+		CoopSession.onGameSceneCreate();
 
 		if (!invVisible) toggleInvPane();
 		fadeIn();
@@ -1871,6 +1890,23 @@ public class GameScene extends PixelScene {
 	private static final CellSelector.Listener defaultCellListener = new CellSelector.Listener() {
 		@Override
 		public void onSelect( Integer cell ) {
+			//multiplayer fork (phase 3): in an online session a tap is an
+			//order for the local player's own character, sent through
+			//the lockstep pipeline and never applied directly. Tapping
+			//the partner's character does nothing (it switches control
+			//in local play, which the applier owns online).
+			if (cell != null && CoopSession.active) {
+				PlayerAlly ally = PlayerAlly.findAlly();
+				int partnerPos = CoopSession.isGuest()
+						? (Dungeon.hero != null ? Dungeon.hero.pos : -1)
+						: (ally != null ? ally.pos : -1);
+				if (cell == partnerPos) {
+					CoopSession.notePartnerTap();
+				} else {
+					CoopSession.submitLocalInput("CELL", cell);
+				}
+				return;
+			}
 			//multiplayer fork (phase 2): single-driver input routing. While
 			//player 2's character is controlled it is the only driver, so every
 			//click is an order for it (replacing any in-progress order) and no

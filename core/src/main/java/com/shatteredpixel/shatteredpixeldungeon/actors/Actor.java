@@ -33,6 +33,8 @@ import com.watabou.utils.Bundle;
 import com.watabou.utils.Random;
 import com.watabou.utils.SparseArray;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 
 public abstract class Actor implements Bundlable {
@@ -205,8 +207,15 @@ public abstract class Actor implements Bundlable {
 	public static void init() {
 		
 		add( Dungeon.hero );
-		
-		for (Mob mob : Dungeon.level.mobs) {
+
+		//multiplayer fork (phase 3): add mobs in position order rather
+		//than the level's hash-set order. Actor ids are handed out in add
+		//order, and hash-set iteration order differs between processes,
+		//so two networked clients would otherwise assign different ids
+		//to the same mob and their simulations would diverge.
+		ArrayList<Mob> sortedMobs = new ArrayList<>( Dungeon.level.mobs );
+		sortedMobs.sort( Comparator.comparingInt( m -> m.pos ) );
+		for (Mob mob : sortedMobs) {
 			add( mob );
 		}
 

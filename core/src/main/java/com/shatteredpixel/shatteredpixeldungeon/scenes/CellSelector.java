@@ -28,6 +28,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.tiles.DungeonTilemap;
 import com.watabou.input.ControllerHandler;
@@ -285,6 +286,17 @@ public class CellSelector extends ScrollArea {
 				//whenever it is the controlled character
 				if ((action == SPDAction.WAIT || action == SPDAction.WAIT_OR_PICKUP)
 						&& PlayerAlly.allyControlled()) {
+					//multiplayer fork (phase 3): in an online session the
+					//wait key is an order for the local character (player
+					//2's, on a guest client), never a direct local wait.
+					//On the host this branch can only fire while the order
+					//applier has borrowed control, so it is swallowed.
+					if (CoopSession.active) {
+						if (CoopSession.isGuest()) {
+							CoopSession.submitLocalInput("WAIT", -1);
+						}
+						return true;
+					}
 					PlayerAlly ally = PlayerAlly.findAlly();
 					if (ally != null) {
 						ally.queueWait();
@@ -433,7 +445,16 @@ public class CellSelector extends ScrollArea {
 
 			if (cell != ally.pos && cell != lastCellMoved){
 				lastCellMoved = cell;
-				if (ally.handleCell( cell )) {
+				//multiplayer fork (phase 3): in an online session,
+				//movement keys are orders for the local character only.
+				//On a guest this branch is player 2's character; on the
+				//host it can only run while the order applier has
+				//borrowed control, so the input is swallowed there.
+				if (CoopSession.active){
+					if (CoopSession.isGuest()){
+						CoopSession.submitLocalInput("CELL", cell);
+					}
+				} else if (ally.handleCell( cell )) {
 					ally.next();
 				}
 				return true;
@@ -462,7 +483,15 @@ public class CellSelector extends ScrollArea {
 
 		if (cell != Dungeon.hero.pos && cell != lastCellMoved){
 			lastCellMoved = cell;
-			if (Dungeon.hero.handle( cell )) {
+			//multiplayer fork (phase 3): in an online session, movement
+			//keys are orders for the local character only. On the host
+			//this branch is the hero; on a guest it can only run while
+			//the order applier has borrowed control, so it is swallowed.
+			if (CoopSession.active){
+				if (CoopSession.isHost()){
+					CoopSession.submitLocalInput("CELL", cell);
+				}
+			} else if (Dungeon.hero.handle( cell )) {
 				Dungeon.hero.next();
 			}
 			return true;

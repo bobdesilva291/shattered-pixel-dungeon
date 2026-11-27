@@ -306,6 +306,14 @@ public class CoopHarness {
 		return "state=" + state + " hash=" + sha256Hex(state);
 	}
 
+	//multiplayer fork (phase 3): the online session's periodic sync
+	//check uses the same canonical state and hash as the harness
+	//output. Note this advances the shared generator via the probe
+	//draw in canonicalState, exactly as a harness hash line does.
+	public static String stateHashHex() {
+		return sha256Hex(canonicalState());
+	}
+
 	private static String canonicalState() {
 		StringBuilder sb = new StringBuilder();
 		try {
