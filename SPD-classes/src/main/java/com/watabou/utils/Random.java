@@ -39,6 +39,45 @@ public class Random {
 		resetGenerators();
 	}
 
+	//multiplayer fork: in lockstep mode only the registered gameplay
+	//thread draws from the generator stack. Every other thread (render
+	//thread visuals, etc.) draws from a separate visual generator, so
+	//visual randomness can never desync the simulation.
+	private static java.util.Random visualGenerator = new java.util.Random();
+	private static volatile boolean lockstepMode = false;
+	private static volatile Thread gameplayThread = null;
+
+	public static void setLockstepMode( boolean on ) {
+		lockstepMode = on;
+	}
+
+	public static void registerGameplayThread( Thread t ) {
+		gameplayThread = t;
+	}
+
+	private static synchronized java.util.Random activeGen( boolean useGeneratorStack ) {
+		if (lockstepMode && gameplayThread != null && Thread.currentThread() != gameplayThread) {
+			return visualGenerator;
+		}
+		return useGeneratorStack ? generators.peekFirst() : generators.peekLast();
+	}
+
+	//multiplayer fork: replaces the base (bottom) generator with a seeded
+	//one, so that even draws which bypass the generator stack are
+	//deterministic in lockstep mode
+	public static synchronized void seedBase( long seed ) {
+		generators.pollLast();
+		generators.addLast( new java.util.Random( scrambleSeed( seed ) ) );
+	}
+
+	//multiplayer fork: draws from the generator stack regardless of the
+	//calling thread's lockstep routing. Used by the co-op determinism
+	//harness to probe (and identically advance) the gameplay generator.
+	public static synchronized int probeInt( int max ) {
+		if (max <= 0) return 0;
+		return generators.peekFirst().nextInt( max );
+	}
+
 	public static synchronized void resetGenerators(){
 		generators = new ArrayDeque<>();
 		generators.push(new java.util.Random());
@@ -79,8 +118,7 @@ public class Random {
 	}
 
 	public static synchronized float Float( boolean useGeneratorStack ) {
-		if (useGeneratorStack)  return generators.peekFirst().nextFloat();
-		else                    return generators.peekLast().nextFloat();
+		return activeGen( useGeneratorStack ).nextFloat();
 	}
 
 	//returns a uniformly distributed float in the range [0, max)
@@ -106,8 +144,7 @@ public class Random {
 	//returns a uniformly distributed int in the range [-2^31, 2^31)
 	//can either use the current generator in the stack, or force the first generator (pure random)
 	public static synchronized int Int( boolean useGeneratorStack ) {
-		if (useGeneratorStack)  return generators.peekFirst().nextInt();
-		else                    return generators.peekLast().nextInt();
+		return activeGen( useGeneratorStack ).nextInt();
 	}
 
 	//returns a uniformly distributed int in the range [0, max)
@@ -118,9 +155,8 @@ public class Random {
 	//returns a uniformly distributed int in the range [0, max)
 	//can either use the current generator in the stack, or force the first generator (pure random)
 	public static synchronized int Int( int max, boolean useGeneratorStack ) {
-		if (max <= 0)                   return 0;
-		else if (useGeneratorStack)     return generators.peekFirst().nextInt(max);
-		else                            return generators.peekLast().nextInt(max);
+		if (max <= 0)   return 0;
+		else            return activeGen( useGeneratorStack ).nextInt(max);
 	}
 
 	//returns a uniformly distributed int in the range [min, max)
@@ -158,8 +194,7 @@ public class Random {
 	//returns a uniformly distributed long in the range [-2^63, 2^63)
 	//can either use the current generator in the stack, or force the first generator (pure random)
 	public static synchronized long Long( boolean useGeneratorStack ) {
-		if (useGeneratorStack)  return generators.peekFirst().nextLong();
-		else                    return generators.peekLast().nextLong();
+		return activeGen( useGeneratorStack ).nextLong();
 	}
 
 	//returns a mostly uniformly distributed long in the range [0, max)
@@ -254,7 +289,7 @@ public class Random {
 	}
 
 	public synchronized static<T> void shuffle( List<?extends T> list){
-		Collections.shuffle(list, generators.peek());
+		Collections.shuffle(list, activeGen( true ));
 	}
 
 	public static void shuffle( int[] array ) {

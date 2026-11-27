@@ -30,6 +30,7 @@ import com.shatteredpixel.shatteredpixeldungeon.effects.TargetedCell;
 import com.watabou.noosa.Game;
 import com.watabou.utils.Bundlable;
 import com.watabou.utils.Bundle;
+import com.watabou.utils.Random;
 import com.watabou.utils.SparseArray;
 
 import java.util.HashSet;
@@ -262,7 +263,11 @@ public abstract class Actor implements Bundlable {
 	public static boolean keepActorThreadAlive = true;
 	
 	public static void process() {
-		
+
+		//multiplayer fork: the actor thread is the gameplay thread, its
+		//random draws are the simulation's draws in lockstep mode
+		Random.registerGameplayThread( Thread.currentThread() );
+
 		boolean doNext;
 		boolean interrupted = false;
 
@@ -276,8 +281,12 @@ public abstract class Actor implements Bundlable {
 					for (Actor actor : all) {
 
 						//some actors will always go before others if time is equal.
+						//multiplayer fork: full ties (same time and priority) are
+						//broken by lower actor id, so the pick never depends on
+						//the iteration order of the actor set
 						if (actor.time < earliest ||
-								actor.time == earliest && (current == null || actor.actPriority() > current.actPriority())) {
+								actor.time == earliest && (current == null || actor.actPriority() > current.actPriority()) ||
+								actor.time == earliest && current != null && actor.actPriority() == current.actPriority() && actor.id() < current.id()) {
 							earliest = actor.time;
 							current = actor;
 						}

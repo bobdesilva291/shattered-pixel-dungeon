@@ -234,6 +234,12 @@ public class PlayerAlly extends DirectableAlly {
 		waitQueued = false;
 	}
 
+	//multiplayer fork (phase 3): true while this character still has an
+	//order to carry out, used by the co-op harness to detect settling
+	public boolean hasOrders() {
+		return targetCell != -1 || targetEnemy != null || waitQueued;
+	}
+
 	//the ally's equivalent of Hero.handle: converts a clicked cell into an order
 	public boolean handleCell(int cell) {
 		if (cell == -1 || !isAlive()) {

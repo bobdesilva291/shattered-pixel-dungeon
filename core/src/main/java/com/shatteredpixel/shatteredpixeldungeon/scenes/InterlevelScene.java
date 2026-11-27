@@ -414,7 +414,14 @@ public class InterlevelScene extends PixelScene {
 			thread = new Thread() {
 				@Override
 				public void run() {
-					
+
+					//multiplayer fork (phase 3): run setup and level
+					//generation happen on this thread, so its random draws
+					//must come from the gameplay generator stack in
+					//lockstep mode. The actor thread re-registers itself
+					//when it starts processing.
+					Random.registerGameplayThread( Thread.currentThread() );
+
 					try {
 
 						Actor.fixTime();

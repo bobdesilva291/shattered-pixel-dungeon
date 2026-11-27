@@ -27,6 +27,7 @@ import com.shatteredpixel.shatteredpixeldungeon.Challenges;
 import com.shatteredpixel.shatteredpixeldungeon.Chrome;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.GamesInProgress;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopHarness;
 import com.shatteredpixel.shatteredpixeldungeon.Rankings;
 import com.shatteredpixel.shatteredpixeldungeon.SPDAction;
 import com.shatteredpixel.shatteredpixeldungeon.SPDSettings;
@@ -802,6 +803,10 @@ public class GameScene extends PixelScene {
 				}
 			});
 		}
+
+		//multiplayer fork (phase 3): starts the co-op determinism harness
+		//driver, if the harness is enabled
+		CoopHarness.onGameSceneCreate();
 
 		if (!invVisible) toggleInvPane();
 		fadeIn();
