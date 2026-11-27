@@ -151,8 +151,9 @@ public class CellSelector extends ScrollArea {
 	}
 	
 	public void select( int cell, int button ) {
-		//input is also accepted while player 2's character waits for orders
-		if (enabled && (Dungeon.hero.ready || PlayerAlly.allyAwaitingInput()) && !GameScene.interfaceBlockingHero()
+		//input is also accepted while player 2's character is the controlled one,
+		//even mid-order, so new orders can replace the in-progress one
+		if (enabled && (Dungeon.hero.ready || PlayerAlly.allyControlled()) && !GameScene.interfaceBlockingHero()
 				&& listener != null && cell != -1) {
 
 			switch (button){
@@ -280,9 +281,10 @@ public class CellSelector extends ScrollArea {
 			GameAction action = KeyBindings.getActionForKey( event );
 			if (!event.pressed){
 
-				//player 2's character waits via the same wait keys as the hero
+				//player 2's character waits via the same wait keys as the hero,
+				//whenever it is the controlled character
 				if ((action == SPDAction.WAIT || action == SPDAction.WAIT_OR_PICKUP)
-						&& PlayerAlly.allyAwaitingInput()) {
+						&& PlayerAlly.allyControlled()) {
 					PlayerAlly ally = PlayerAlly.findAlly();
 					if (ally != null) {
 						ally.queueWait();
@@ -397,7 +399,7 @@ public class CellSelector extends ScrollArea {
 
 		if ((heldAction1 == SPDAction.NONE && leftStickAction == SPDAction.NONE)){
 			lastCellMoved = -1;
-		} else if (Dungeon.hero.ready || PlayerAlly.allyAwaitingInput()){
+		} else if (Dungeon.hero.ready || PlayerAlly.allyControlled()){
 			processKeyHold();
 		}
 	}
@@ -406,10 +408,10 @@ public class CellSelector extends ScrollArea {
 	private int lastCellMoved = 0;
 
 	private boolean moveFromActions(GameAction... actions){
-		//multiplayer fork (phase 2): if player 2's character is waiting for
-		//orders, movement keys drive it instead of the hero
+		//multiplayer fork (phase 2): if player 2's character is the controlled
+		//character, movement keys drive it instead of the hero
 		PlayerAlly ally = PlayerAlly.findAlly();
-		if (ally != null && ally.isAwaitingInput()){
+		if (ally != null && ally.isControlled()){
 
 			if (GameScene.cancelCellSelector()){
 				return false;
@@ -505,9 +507,9 @@ public class CellSelector extends ScrollArea {
 	}
 
 	public void processKeyHold() {
-		//when player 2's character is waiting for orders, don't touch hero.ready:
+		//when player 2's character is the controlled one, don't touch hero.ready:
 		//moveFromActions routes the movement to the ally instead
-		boolean allyInput = PlayerAlly.allyAwaitingInput();
+		boolean allyInput = PlayerAlly.allyControlled();
 		//prioritize moving by controller stick over moving via keys
 		if (!directionFromAction(leftStickAction).isZero() && heldDelay < 0) {
 			enabled = true;

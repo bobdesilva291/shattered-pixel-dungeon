@@ -38,6 +38,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.blobs.Blob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.AscensionChallenge;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.ChampionEnemy;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.DemonSpawner;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Ghoul;
@@ -81,6 +82,7 @@ import com.shatteredpixel.shatteredpixeldungeon.sprites.CharSprite;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.DiscardedItemSprite;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.HeroSprite;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.ItemSprite;
+import com.shatteredpixel.shatteredpixeldungeon.sprites.PlayerAllySprite;
 import com.shatteredpixel.shatteredpixeldungeon.tiles.CustomTilemap;
 import com.shatteredpixel.shatteredpixeldungeon.tiles.DungeonTerrainTilemap;
 import com.shatteredpixel.shatteredpixeldungeon.tiles.DungeonTileSheet;
@@ -774,6 +776,33 @@ public class GameScene extends PixelScene {
 			addToFront(new TrinketCatalyst.WndTrinket(cata));
 		}
 
+		//multiplayer fork (phase 2): the first time a run's player 2 character
+		//is around and no class has been picked yet, offer the class choice
+		//once. Same end-of-create window pattern as the trinket window above.
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally != null && ally.isAlive()
+				&& PlayerAlly.chosenClass == null && !PlayerAlly.classChoiceOffered){
+			PlayerAlly.classChoiceOffered = true;
+			String[] classNames = new String[HeroClass.values().length];
+			for (int i = 0; i < classNames.length; i++) {
+				classNames[i] = HeroClass.values()[i].title();
+			}
+			addToFront(new WndOptions(Icons.get(Icons.INFO),
+					Messages.get(PlayerAlly.class, "choose_class_title"),
+					Messages.get(PlayerAlly.class, "choose_class_msg"),
+					classNames){
+				@Override
+				protected void onSelect(int index) {
+					PlayerAlly.chosenClass = HeroClass.values()[index];
+					PlayerAlly currentAlly = PlayerAlly.findAlly();
+					if (currentAlly != null && currentAlly.sprite instanceof PlayerAllySprite) {
+						((PlayerAllySprite) currentAlly.sprite).refreshAppearance();
+					}
+					GLog.i(Messages.get(PlayerAlly.class, "class_chosen"), PlayerAlly.chosenClass.title());
+				}
+			});
+		}
+
 		if (!invVisible) toggleInvPane();
 		fadeIn();
 
@@ -952,8 +981,9 @@ public class GameScene extends PixelScene {
 
 		}
 
-		//also enable input while player 2's character is parked waiting for orders
-		cellSelector.enable(Dungeon.hero.ready || PlayerAlly.allyAwaitingInput());
+		//also enable input while player 2's character is the controlled one,
+		//even mid-order, so new orders can replace the in-progress one
+		cellSelector.enable(Dungeon.hero.ready || PlayerAlly.allyControlled());
 
 		if (!toDestroy.isEmpty()) {
 			for (Gizmo g : toDestroy) {
@@ -1836,18 +1866,24 @@ public class GameScene extends PixelScene {
 	private static final CellSelector.Listener defaultCellListener = new CellSelector.Listener() {
 		@Override
 		public void onSelect( Integer cell ) {
-			//multiplayer fork (phase 2): route clicks for player 2's character
+			//multiplayer fork (phase 2): single-driver input routing. While
+			//player 2's character is controlled it is the only driver, so every
+			//click is an order for it (replacing any in-progress order) and no
+			//click can fall through to the hero. Clicking the hero hands
+			//control back instead of ordering a move onto the hero's cell.
 			if (cell != null) {
 				PlayerAlly ally = PlayerAlly.findAlly();
 				if (ally != null && ally.isAlive()) {
-					if (ally.isAwaitingInput()) {
-						//player 2's character is waiting for orders, this click is for it
-						if (ally.handleCell( cell )) {
+					if (ally.isControlled()) {
+						if (cell == Dungeon.hero.pos) {
+							PlayerAlly.setControlled( false );
+						} else if (ally.handleCell( cell )) {
 							ally.next();
 						}
 						return;
-					} else if (!ally.isControlled() && cell == ally.pos && Dungeon.hero.ready) {
-						//clicking player 2's character switches control to it
+					} else if (cell == ally.pos) {
+						//clicking player 2's character switches control to it,
+						//even while the hero is mid-path (the switch interrupts it)
 						PlayerAlly.setControlled( true );
 						return;
 					}

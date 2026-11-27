@@ -24,6 +24,7 @@ package com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.items.Item;
@@ -94,9 +95,18 @@ public class PlayerAlly extends DirectableAlly {
 	private static volatile boolean controlled = false;
 	private static volatile boolean deadThisRun = false;
 
+	//player 2's picked class, appearance-only for now. Null until the player
+	//picks one (the sprite then falls back to a class the hero isn't).
+	//Also not saved, same as the control toggle above.
+	public static HeroClass chosenClass = null;
+	//whether this run has already been offered the class-choice window
+	public static boolean classChoiceOffered = false;
+
 	public static void resetForNewRun() {
 		controlled = false;
 		deadThisRun = false;
+		chosenClass = null;
+		classChoiceOffered = false;
 	}
 
 	public static PlayerAlly findAlly() {
@@ -118,12 +128,25 @@ public class PlayerAlly extends DirectableAlly {
 		return ally != null && controlled && ally.awaitingInput && ally.isAlive();
 	}
 
+	//true whenever player 2's character is the controlled one, even while it
+	//is mid-order. Input routing uses this so the controlled character is the
+	//single driver: orders given mid-order replace the in-progress one.
+	public static boolean allyControlled() {
+		PlayerAlly ally = findAlly();
+		return ally != null && controlled && ally.isAlive();
+	}
+
 	public static void setControlled(boolean value) {
 		if (controlled == value) return;
 		controlled = value;
 
 		PlayerAlly ally = findAlly();
 		if (value) {
+			//the hero hands over control, so cancel anything it had queued:
+			//an auto-walk or action in progress would fight player 2's orders
+			if (Dungeon.hero != null) {
+				Dungeon.hero.interrupt();
+			}
 			GLog.i(Messages.get(PlayerAlly.class, "control_on"));
 			//camera follows the ally from the moment it parks for input (see act),
 			//or immediately if it happens to be parked already
@@ -133,6 +156,9 @@ public class PlayerAlly extends DirectableAlly {
 		} else {
 			GLog.i(Messages.get(PlayerAlly.class, "control_off"));
 			if (ally != null) {
+				//drop any order player 2's character still had queued, so it
+				//doesn't wander off on its own once control leaves it
+				ally.clearOrders();
 				//if the ally is parked waiting for input, release it so it goes
 				//back to holding position instead of soft-locking the game
 				if (ally.awaitingInput) ally.next();
@@ -167,6 +193,13 @@ public class PlayerAlly extends DirectableAlly {
 		waitQueued = true;
 		targetCell = -1;
 		targetEnemy = null;
+	}
+
+	//drops any queued order without spending a turn
+	public void clearOrders() {
+		targetCell = -1;
+		targetEnemy = null;
+		waitQueued = false;
 	}
 
 	//the ally's equivalent of Hero.handle: converts a clicked cell into an order
@@ -324,6 +357,7 @@ public class PlayerAlly extends DirectableAlly {
 		ally.pos = spawnPos != -1 ? spawnPos : heroPos;
 
 		level.mobs.add(ally);
+		GLog.i(Messages.get(PlayerAlly.class, "joined"));
 	}
 
 }

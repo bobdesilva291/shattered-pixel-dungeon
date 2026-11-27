@@ -46,6 +46,11 @@ public class PlayerAllySprite extends MobSprite {
 	}
 
 	private static String allySpritesheet() {
+		//multiplayer fork (phase 2): use player 2's picked class once chosen,
+		//otherwise fall back to a class the hero isn't, for readability
+		if (PlayerAlly.chosenClass != null) {
+			return PlayerAlly.chosenClass.spritesheet();
+		}
 		HeroClass heroClass = Dungeon.hero != null ? Dungeon.hero.heroClass : HeroClass.WARRIOR;
 		return (heroClass == HeroClass.WARRIOR ? HeroClass.MAGE : HeroClass.WARRIOR).spritesheet();
 	}
@@ -54,6 +59,11 @@ public class PlayerAllySprite extends MobSprite {
 	public void link(Char ch) {
 		super.link(ch);
 		//refresh the appearance now that we know the hero's class for sure
+		refreshAppearance();
+	}
+
+	//re-applies the current appearance, e.g. right after player 2 picks a class
+	public void refreshAppearance() {
 		texture( allySpritesheet() );
 		updateArmor();
 	}
