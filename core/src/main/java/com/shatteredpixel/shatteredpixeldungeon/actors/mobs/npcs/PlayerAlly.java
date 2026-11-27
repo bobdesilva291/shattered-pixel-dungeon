@@ -259,6 +259,22 @@ public class PlayerAlly extends DirectableAlly {
 	}
 
 	@Override
+	public void damage(int dmg, Object src) {
+		super.damage(dmg, src);
+		//mirror the hero's damage interrupt: being hit cancels a queued
+		//move, so the player can react instead of watching player 2 walk
+		//on through an ambush. Attack orders are not cancelled, same as
+		//the hero's attack action surviving a hit.
+		if (controlled && targetCell != -1) {
+			targetCell = -1;
+		}
+	}
+
+	//enemies this character could see as of its last turn, used to spot
+	//newly-seen enemies the way Hero.checkVisibleMobs does
+	private java.util.ArrayList<Mob> visibleEnemies = new java.util.ArrayList<>();
+
+	@Override
 	protected boolean act() {
 
 		//same FOV upkeep Char.act performs, so our pathfinding works
@@ -266,6 +282,25 @@ public class PlayerAlly extends DirectableAlly {
 			fieldOfView = new boolean[Dungeon.level.length()];
 		}
 		Dungeon.level.updateFieldOfView(this, fieldOfView);
+
+		//mirror Hero.checkVisibleMobs: a newly-seen enemy interrupts a
+		//queued move, so the player can react to what this character just
+		//saw. Tracked every turn (even uncontrolled) so the comparison is
+		//never stale, but only the controlled character's queue is cut.
+		boolean newEnemy = false;
+		java.util.ArrayList<Mob> visible = new java.util.ArrayList<>();
+		for (Mob m : Dungeon.level.mobs.toArray(new Mob[0])) {
+			if (m.isAlive() && fieldOfView[m.pos] && m.alignment == Alignment.ENEMY) {
+				visible.add(m);
+				if (!visibleEnemies.contains(m)) {
+					newEnemy = true;
+				}
+			}
+		}
+		visibleEnemies = visible;
+		if (newEnemy && controlled && targetCell != -1) {
+			targetCell = -1;
+		}
 
 		awaitingInput = false;
 
@@ -289,6 +324,11 @@ public class PlayerAlly extends DirectableAlly {
 		if (enemy != null) {
 			this.enemy = enemy; //Mob.onAttackComplete strikes this field
 			if (canAttack(enemy)) {
+				//one click, one attack, like the hero's attack action: the
+				//order is consumed as the attack launches, so the player
+				//re-evaluates after each exchange instead of player 2
+				//fighting to the death on a single click
+				targetEnemy = null;
 				return doAttack(enemy);
 			} else {
 				int oldPos = pos;
