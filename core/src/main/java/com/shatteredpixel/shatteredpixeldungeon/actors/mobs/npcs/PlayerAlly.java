@@ -390,6 +390,7 @@ public class PlayerAlly extends DirectableAlly {
 		//resumes when the hero queues again.
 		if (CoopSession.active && !CoopSession.partnerCommitted(false)) {
 			awaitingInput = true;
+			CoopSession.diag("ALLY GATEPARK | " + CoopSession.diagState());
 			if (CoopSession.isGuest() && sprite != null) {
 				Camera.main.panFollow(sprite, 5f);
 			}
@@ -500,6 +501,7 @@ public class PlayerAlly extends DirectableAlly {
 				//has nothing queued or in flight). The camera
 				//follows on player 2's own client only.
 				awaitingInput = true;
+				CoopSession.diag("ALLY PARK inputpoint | " + CoopSession.diagState());
 				if (CoopSession.isGuest() && sprite != null) {
 					Camera.main.panFollow(sprite, 5f);
 				}

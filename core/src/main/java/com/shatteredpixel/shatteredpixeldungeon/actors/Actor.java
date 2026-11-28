@@ -249,8 +249,22 @@ public abstract class Actor implements Bundlable {
 	/*protected*/public void next() {
 		if (current == this) {
 			current = null;
+			//COOPDIAG (temporary, coop30diag)
+			if (CoopSession.DIAG) {
+				System.out.println("COOPDIAG " + System.currentTimeMillis()
+						+ " [" + Thread.currentThread().getName() + "] NEXT "
+						+ getClass().getSimpleName() + "#" + id());
+			}
 		}
 	}
+
+	//COOPDIAG (temporary, coop30diag): the private time counter,
+	//for session freeze tracing
+	public float diagTime() {
+		return time;
+	}
+
+	private static boolean diagParked = false;
 
 	//used to cancel a prior next call to ensure that acting does not progress while something is happening
 	//(which we'll then call next() again at the end of)
@@ -309,6 +323,13 @@ public abstract class Actor implements Bundlable {
 				continue;
 			}
 
+			//COOPDIAG (temporary, coop30diag)
+			if (CoopSession.DIAG && diagParked) {
+				diagParked = false;
+				System.out.println("COOPDIAG " + System.currentTimeMillis()
+						+ " [actor] WAKE | " + CoopSession.diagState());
+			}
+
 			current = null;
 			if (!interrupted && !Game.switchingScene()) {
 				float earliest = Float.MAX_VALUE;
@@ -342,7 +363,18 @@ public abstract class Actor implements Bundlable {
 					try {
 						synchronized (((Char)acting).sprite) {
 							if (((Char)acting).sprite.isMoving) {
+								//COOPDIAG (temporary, coop30diag)
+								if (CoopSession.DIAG) {
+									System.out.println("COOPDIAG " + System.currentTimeMillis()
+											+ " [actor] SPRITEWAIT " + acting.getClass().getSimpleName() + "#" + acting.id());
+								}
 								((Char) acting).sprite.wait();
+								//COOPDIAG (temporary, coop30diag)
+								if (CoopSession.DIAG) {
+									System.out.println("COOPDIAG " + System.currentTimeMillis()
+											+ " [actor] SPRITEDONE " + acting.getClass().getSimpleName() + "#" + acting.id()
+											+ " isMoving=" + ((Char) acting).sprite.isMoving);
+								}
 							}
 						}
 					} catch (InterruptedException e) {
@@ -374,6 +406,15 @@ public abstract class Actor implements Bundlable {
 					if (interrupted){
 						current = null;
 						interrupted = false;
+					}
+
+					//COOPDIAG (temporary, coop30diag)
+					if (CoopSession.DIAG) {
+						diagParked = true;
+						System.out.println("COOPDIAG " + System.currentTimeMillis()
+								+ " [actor] PARK " + (current == null ? "null"
+										: current.getClass().getSimpleName() + "#" + current.id())
+								+ " now=" + now + " | " + CoopSession.diagState());
 					}
 
 					//signals to the gamescene that actor processing is finished for now

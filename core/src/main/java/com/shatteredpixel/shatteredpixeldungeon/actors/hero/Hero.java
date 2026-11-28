@@ -1004,6 +1004,8 @@ public class Hero extends Char {
 				//completion no matter how short the partner's own
 				//commitment was, so a 5-step and a 7-step walk
 				//queued together both finished.
+				CoopSession.diag("HERO SUSPEND act=" + curAction.getClass().getSimpleName()
+						+ " | " + CoopSession.diagState());
 				actResult = false;
 
 			} else {

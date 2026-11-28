@@ -762,6 +762,8 @@ public class CoopSession {
 				recomputeSlotTicksLocked();
 			}
 		}
+		diag("ROUTE " + (heroSide ? "H" : "A") + " " + o.kind + ":" + o.cell
+				+ " inFlight=" + inFlight + " | " + diagState());
 		wakeParty();
 	}
 
@@ -872,11 +874,18 @@ public class CoopSession {
 	public static int heroInputPoint(Hero hero) {
 		if (!active || hero == null) return INPUT_PARK;
 		synchronized (queueLock) {
-			if (slotHero == null) return INPUT_PARK;
+			if (slotHero == null) {
+				diag("HIP PARK noslot | " + diagState());
+				return INPUT_PARK;
+			}
 		}
-		if (!partnerCommitted(true)) return INPUT_PARK;
+		if (!partnerCommitted(true)) {
+			diag("HIP PARK gate | " + diagState());
+			return INPUT_PARK;
+		}
 		Order o = takeSlot(true);
 		if (o == null) return INPUT_PARK;
+		diag("HIP FED " + o.kind + ":" + o.cell + " | " + diagState());
 		if ("WAIT".equals(o.kind)) {
 			hero.rest(false);
 			return INPUT_FED;
@@ -896,17 +905,72 @@ public class CoopSession {
 	public static int allyInputPoint(PlayerAlly ally) {
 		if (!active || ally == null) return INPUT_PARK;
 		synchronized (queueLock) {
-			if (slotAlly == null) return INPUT_PARK;
+			if (slotAlly == null) {
+				diag("AIP PARK noslot | " + diagState());
+				return INPUT_PARK;
+			}
 		}
-		if (!partnerCommitted(false)) return INPUT_PARK;
+		if (!partnerCommitted(false)) {
+			diag("AIP PARK gate | " + diagState());
+			return INPUT_PARK;
+		}
 		Order o = takeSlot(false);
 		if (o == null) return INPUT_PARK;
+		diag("AIP FED " + o.kind + ":" + o.cell + " | " + diagState());
 		if ("WAIT".equals(o.kind)) {
 			ally.queueWait();
 			return INPUT_FED;
 		}
 		//a fizzled order parks, like the hero's fizzled tap
 		return ally.handleCell(o.cell) ? INPUT_FED : INPUT_PARK;
+	}
+
+	//***
+	// COOPDIAG tracing (temporary, coop30diag build): stdout lines
+	// that reconstruct the park/wake/feed state machine when a
+	// session freezes. Removed wholesale with the fix build.
+	//***
+	public static final boolean DIAG = true;
+
+	public static void diag(String msg) {
+		if (DIAG) {
+			System.out.println("COOPDIAG " + System.currentTimeMillis()
+					+ " [" + Thread.currentThread().getName() + "] " + msg);
+		}
+	}
+
+	//one-line snapshot of everything the metronome reads
+	public static String diagState() {
+		StringBuilder sb = new StringBuilder();
+		try {
+			Hero hero = Dungeon.hero;
+			if (hero == null) {
+				sb.append("H[null]");
+			} else {
+				sb.append("H[act=");
+				if (hero.curAction == null) sb.append('-');
+				else if (hero.curAction instanceof HeroAction.Move) sb.append("Move:").append(((HeroAction.Move) hero.curAction).dst);
+				else sb.append(hero.curAction.getClass().getSimpleName());
+				sb.append(" t=").append(hero.diagTime());
+				sb.append(" pos=").append(hero.pos).append(']');
+			}
+			PlayerAlly ally = PlayerAlly.findAlly();
+			if (ally == null) {
+				sb.append(" A[null]");
+			} else {
+				sb.append(" A[cell=").append(ally.inFlightTargetCell());
+				sb.append(" orders=").append(ally.hasOrders());
+				sb.append(" t=").append(ally.diagTime());
+				sb.append(" pos=").append(ally.pos).append(']');
+			}
+			synchronized (queueLock) {
+				sb.append(" slotH=").append(slotHero == null ? "-" : slotHero.kind + ":" + slotHero.cell);
+				sb.append(" slotA=").append(slotAlly == null ? "-" : slotAlly.kind + ":" + slotAlly.cell);
+			}
+		} catch (Throwable t) {
+			sb.append("<diagerr>");
+		}
+		return sb.toString();
 	}
 
 	//releases whichever character is parked, if any: next() is a
@@ -919,6 +983,7 @@ public class CoopSession {
 	//render loop's wake is gated on the parked actor's current
 	//being cleared, which next() arranges whenever it lands.
 	private static void wakeParty() {
+		diag("WAKEPARTY | " + diagState());
 		if (Dungeon.hero != null) {
 			Dungeon.hero.next();
 		}
@@ -954,6 +1019,7 @@ public class CoopSession {
 			hostHeroSlotTicks = 0;
 			hostAllySlotTicks = 0;
 		}
+		diag("INTERRUPT cleared=" + cleared + " | " + diagState());
 		if (cleared) {
 			GLog.w("Interrupted: both queues cleared.");
 		}
