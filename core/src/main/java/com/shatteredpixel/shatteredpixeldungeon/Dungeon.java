@@ -43,7 +43,6 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Blacksmith;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Ghost;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Imp;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
-import com.shatteredpixel.shatteredpixeldungeon.coop.CoopHarness;
 import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Wandmaker;
 import com.shatteredpixel.shatteredpixeldungeon.items.Amulet;
@@ -241,11 +240,6 @@ public class Dungeon {
 
 		Actor.clear();
 		Actor.resetNextID();
-
-		//multiplayer fork (phase 3): the co-op harness forces its seed
-		//here, after initSeed() has finalized the seed but before the
-		//seed is used for anything
-		CoopHarness.onRunInit();
 
 		//multiplayer fork (phase 3): an online session arms lockstep
 		//here, and a guest's pending start forces the host's seed
@@ -746,10 +740,6 @@ public class Dungeon {
 		version = bundle.getInt( VERSION );
 
 		seed = bundle.contains( SEED ) ? bundle.getLong( SEED ) : DungeonSeed.randomSeed();
-
-		//multiplayer fork (phase 3): with the seed restored, the co-op
-		//harness re-seeds the base generator from it
-		CoopHarness.onGameLoaded();
 
 		customSeedText = bundle.getString( CUSTOM_SEED );
 		daily = bundle.getBoolean( DAILY );

@@ -33,17 +33,41 @@ public class WndCoop extends WndOptions {
 	public WndCoop() {
 		super(Icons.get(Icons.INFO),
 				"Online Co-op",
+				CoopSession.active ? activeMessage() :
 				"Play a run together over the internet.\n\n" +
 				"One player hosts a room and gets a code. The other player " +
 				"joins with that code. Once both players are in the room, " +
 				"the host starts a run as usual and the guest's game " +
 				"starts automatically.",
-				"Host a game",
-				"Join a game");
+				CoopSession.active
+						? new String[]{"End session"}
+						: new String[]{"Host a game", "Join a game"});
+	}
+
+	private static String activeMessage() {
+		if (CoopSession.isHost()) {
+			return "You are already in an online session.\n\n" +
+					"Room code: " + CoopSession.roomCode + "\n\n" +
+					(CoopSession.guestPresent
+							? "Your partner is in the room."
+							: "Waiting for your partner to join with the code.");
+		}
+		return "You are already in an online session.\n\n" +
+				"Room code: " + CoopSession.roomCode + "\n\n" +
+				"Waiting for the host to start the run.";
 	}
 
 	@Override
 	protected void onSelect(int index) {
+		if (CoopSession.active) {
+			//the only option while a session is active. This window
+			//has already hidden itself by the time onSelect runs, so
+			//reopen with the normal host/join options now that the
+			//session is over.
+			CoopSession.endSession();
+			ShatteredPixelDungeon.scene().addToFront(new WndCoop());
+			return;
+		}
 		if (index == 0) {
 			hostGame();
 		} else if (index == 1) {
@@ -103,8 +127,8 @@ public class WndCoop extends WndOptions {
 		}
 
 		@Override
-		public void onDesync(long seq) {
-			showMessage("Desync detected at order " + seq + ".\n\n" +
+		public void onDesync(long round) {
+			showMessage("Desync detected in round " + round + ".\n\n" +
 					"The two games have diverged and no longer match.");
 		}
 

@@ -36,18 +36,20 @@ import com.watabou.utils.Callback;
 import com.watabou.utils.Random;
 
 import java.io.IOException;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.TreeMap;
+import java.util.ArrayList;
 import java.util.function.Consumer;
 
 //multiplayer fork (phase 3): an online co-op session over the relay,
 //using input lockstep. Both clients run the full simulation; only
-//player inputs cross the network. The host assigns every input a
-//sequence number and broadcasts it as an order; both clients apply
-//orders strictly in sequence through the applier thread, driving the
-//characters exactly the way the determinism harness does. Every 10th
-//order both sides compare a state hash and report desyncs.
+//player inputs cross the network.
+//
+//Play runs in rounds. Each player queues orders for their own
+//character (the hero on the host, player 2's character on the guest)
+//and presses GO; once both players have committed, the host
+//broadcasts both queues and both clients execute them in lockstep
+//until one queue runs dry. Unexecuted orders stay queued for the
+//next round. At each round end both clients hash the settled state
+//and cross-check for desyncs.
 //Entirely inert when no session is active.
 public class CoopSession {
 
@@ -57,7 +59,7 @@ public class CoopSession {
 	public interface Listener {
 		void onPeerJoined();
 		void onPeerLeft();
-		void onDesync(long seq);
+		void onDesync(long round);
 		void onError(String error);
 	}
 
@@ -102,10 +104,10 @@ public class CoopSession {
 	}
 
 	//***
-	// Hooks, called from the same places as CoopHarness's hooks
+	// Hooks
 	//***
 
-	//called from Dungeon.init() right after CoopHarness.onRunInit()
+	//called from Dungeon.init()
 	public static void onRunInit() {
 		if (!active) return;
 
@@ -119,20 +121,30 @@ public class CoopSession {
 		}
 	}
 
-	//called from GameScene.create() right after
-	//CoopHarness.onGameSceneCreate()
+	//called from GameScene.create()
 	public static void onGameSceneCreate() {
 		if (!active) return;
 
 		//Dungeon.init() calls Random.resetGenerators() after onRunInit(),
 		//discarding the seeded base generator, so seed it again now that
-		//the run is live (same fix as the harness hook)
+		//the run is live
 		Random.seedBase(Dungeon.seed);
 
-		startApplierOnce();
+		startExecutorOnce();
 
 		if (role == Role.HOST && !started && guestPresent) {
 			sendStart();
+		}
+	}
+
+	//called from TitleScene.create(): reaching the title screen after
+	//a run was started means the player left the game, which ends the
+	//session. A session whose run hasn't started yet (host waiting
+	//with a room open, guest waiting for the start) lives on the title
+	//screen and must survive it.
+	public static void onTitleScene() {
+		if (active && started) {
+			endSession();
 		}
 	}
 
@@ -145,7 +157,7 @@ public class CoopSession {
 			postError(onError, "already_in_session");
 			return;
 		}
-		resetPipeline();
+		resetQueueState();
 		intentionalClose = false;
 		partnerHintShown = false;
 		handshake = 1;
@@ -159,7 +171,7 @@ public class CoopSession {
 			postError(onError, "already_in_session");
 			return;
 		}
-		resetPipeline();
+		resetQueueState();
 		intentionalClose = false;
 		partnerHintShown = false;
 		handshake = 2;
@@ -169,7 +181,15 @@ public class CoopSession {
 	}
 
 	public static void endSession() {
+		//say goodbye before the socket goes away, so the partner ends
+		//its session too instead of waiting on a dead connection.
+		//intentionalClose is set first, so the disconnect this causes
+		//here isn't mistaken for a dropped partner.
+		boolean wasActive = active;
 		intentionalClose = true;
+		if (wasActive && net != null) {
+			netSend("{\"type\":\"bye\"}");
+		}
 		if (net != null) {
 			net.close();
 			net = null;
@@ -183,7 +203,7 @@ public class CoopSession {
 		handshake = 0;
 		connecting = false;
 		listener = null;
-		resetPipeline();
+		resetQueueState();
 		Random.setLockstepMode(false);
 	}
 
@@ -263,9 +283,14 @@ public class CoopSession {
 		}
 	}
 
+	//the partner is gone, by their own goodbye or by a dropped
+	//connection: the session is over either way, so no client is left
+	//stuck in session state afterwards
 	private static void onPeerGone() {
+		if (!active) return;
 		GLog.w("partner disconnected");
 		Listener l = listener;
+		endSession();
 		if (l != null) postToRender(l::onPeerLeft);
 	}
 
@@ -347,6 +372,10 @@ public class CoopSession {
 				if (active) onPeerGone();
 				break;
 			}
+			case "bye": {
+				if (active) onPeerGone();
+				break;
+			}
 			case "start": {
 				if (role != Role.GUEST || started) return;
 				started = true;
@@ -356,37 +385,87 @@ public class CoopSession {
 				postToRender(CoopSession::autoStartGuestRun);
 				break;
 			}
-			case "input": {
+			case "queue": {
+				//host only: the guest commits its queue for the round
 				if (role != Role.HOST) return;
-				String kind = jsonStr(line, "kind");
-				if (kind == null) return;
-				assignOrder("ally", kind, jsonInt(line, "cell", -1));
-				break;
-			}
-			case "order": {
-				long seq = jsonLong(line, "seq", -1);
-				String charName = jsonStr(line, "char");
-				String kind = jsonStr(line, "kind");
-				if (seq <= 0 || charName == null || kind == null) return;
-				enqueueOrder(seq, new Order(charName, kind, jsonInt(line, "cell", -1)));
-				break;
-			}
-			case "hash": {
-				if (role != Role.HOST) return;
-				long seq = jsonLong(line, "seq", -1);
-				String hash = jsonStr(line, "hash");
-				if (seq <= 0 || hash == null) return;
-				synchronized (hashLock) {
-					remoteHashes.put(seq, hash);
+				ArrayList<Order> orders = parseOrders(line, "orders");
+				boolean startNow = false;
+				synchronized (queueLock) {
+					remoteQueue.clear();
+					remoteQueue.addAll(orders);
+					partnerQueueCount = orders.size();
+					remoteReady = true;
+					startNow = localReady && !roundActive;
 				}
-				checkHash(seq);
+				if (startNow) startRound();
+				break;
+			}
+			case "queueInfo": {
+				int count = jsonInt(line, "count", -1);
+				if (count < 0) return;
+				synchronized (queueLock) {
+					partnerQueueCount = count;
+				}
+				break;
+			}
+			case "round": {
+				//guest only: both committed queues, from the host
+				if (role != Role.GUEST) return;
+				long n = jsonLong(line, "round", -1);
+				if (n <= 0) return;
+				ArrayList<Order> heroOrders = parseOrders(line, "hero");
+				ArrayList<Order> allyOrders = parseOrders(line, "ally");
+				synchronized (queueLock) {
+					if (roundActive) return;
+					roundNumber = n;
+					//the host's copy of our queue is authoritative
+					localQueue.clear();
+					localQueue.addAll(allyOrders);
+					remoteQueue.clear();
+					remoteQueue.addAll(heroOrders);
+					partnerQueueCount = heroOrders.size();
+					roundHeroQueue.clear();
+					roundHeroQueue.addAll(heroOrders);
+					roundAllyQueue.clear();
+					roundAllyQueue.addAll(allyOrders);
+					localReady = true;
+					remoteReady = true;
+					roundActive = true;
+					queueLock.notifyAll();
+				}
+				break;
+			}
+			case "roundHash": {
+				if (role != Role.HOST) return;
+				long n = jsonLong(line, "round", -1);
+				String hash = jsonStr(line, "hash");
+				if (n <= 0 || hash == null) return;
+				boolean resolveNow;
+				synchronized (queueLock) {
+					remoteHashRound = n;
+					remoteRoundHash = hash;
+					resolveNow = hashPendingRound == n
+							&& localRoundHash != null && !hashResolved;
+				}
+				if (resolveNow) resolveRoundHash(n);
+				break;
+			}
+			case "roundOk": {
+				if (role != Role.GUEST) return;
+				long n = jsonLong(line, "round", -1);
+				synchronized (queueLock) {
+					if (hashPendingRound == n) hashResolved = true;
+				}
 				break;
 			}
 			case "desync": {
 				if (role != Role.GUEST) return;
-				long seq = jsonLong(line, "seq", -1);
-				GLog.w("Desync at order " + seq + ": the two games have diverged!");
-				fireListenerDesync(seq);
+				long round = jsonLong(line, "round", -1);
+				synchronized (queueLock) {
+					if (hashPendingRound == round) hashResolved = true;
+				}
+				GLog.w("Desync in round " + round + ": the two games have diverged!");
+				fireListenerDesync(round);
 				break;
 			}
 			case "allyClass": {
@@ -407,8 +486,7 @@ public class CoopSession {
 	}
 
 	//the guest's run is the host's run: same hero class, and the seed
-	//is forced in Dungeon.init via onRunInit. Mirrors the harness's
-	//auto-start in CoopHarness.onTitleScene.
+	//is forced in Dungeon.init via onRunInit
 	private static void autoStartGuestRun() {
 		GamesInProgress.selectedClass = pendingHeroClass != null
 				? pendingHeroClass : HeroClass.WARRIOR;
@@ -443,123 +521,361 @@ public class CoopSession {
 	}
 
 	//***
-	// The lockstep order pipeline
+	// Queues and rounds
 	//***
 
+	//one queued order for a character. Whose character it belongs to
+	//is implied by which queue holds it, so it only needs its kind
+	//("CELL" or "WAIT") and, for CELL, the target cell.
 	private static class Order {
-		final String charName; //"hero" or "ally"
-		final String kind;     //"CELL" or "WAIT"
+		final String kind;
 		final int cell;
 
-		Order(String charName, String kind, int cell) {
-			this.charName = charName;
+		Order(String kind, int cell) {
 			this.kind = kind;
 			this.cell = cell;
 		}
 	}
 
-	private static final Object pipelineLock = new Object();
-	private static final TreeMap<Long, Order> pending = new TreeMap<>();
-	private static long lastSeq = 0;      //host only: last sequence assigned
-	private static long nextApplySeq = 1; //next sequence to apply, both sides
-	private static boolean applierStarted = false;
+	private static final Object queueLock = new Object();
 
-	private static void resetPipeline() {
-		synchronized (pipelineLock) {
-			pending.clear();
-			lastSeq = 0;
-			nextApplySeq = 1;
-		}
-		synchronized (hashLock) {
-			localHashes.clear();
-			remoteHashes.clear();
-			desyncReported.clear();
+	//the local player's standing queue for their own character, and
+	//the partner's committed queue (host: as received from the guest;
+	//guest: as last broadcast by the host)
+	private static final ArrayList<Order> localQueue = new ArrayList<>();
+	private static final ArrayList<Order> remoteQueue = new ArrayList<>();
+	private static int partnerQueueCount = 0;
+	private static boolean localReady = false;
+	private static boolean remoteReady = false;
+
+	//the round in flight: working copies of both queues, consumed by
+	//the executor. Whatever is left when the round ends becomes the
+	//standing queues again.
+	private static boolean roundActive = false;
+	private static long roundNumber = 0;
+	private static final ArrayList<Order> roundHeroQueue = new ArrayList<>();
+	private static final ArrayList<Order> roundAllyQueue = new ArrayList<>();
+
+	private static boolean executorStarted = false;
+
+	//round-end hash confirmation: both sides hash the settled state,
+	//the guest sends its hash to the host, and the host answers
+	//roundOk or desync. The watchdog flags a confirmation that never
+	//arrives, so silence can't pass for sync.
+	private static long hashPendingRound = -1;
+	private static String localRoundHash = null;
+	private static long remoteHashRound = -1;
+	private static String remoteRoundHash = null;
+	private static boolean hashResolved = true;
+
+	private static void resetQueueState() {
+		synchronized (queueLock) {
+			localQueue.clear();
+			remoteQueue.clear();
+			roundHeroQueue.clear();
+			roundAllyQueue.clear();
+			partnerQueueCount = 0;
+			localReady = false;
+			remoteReady = false;
+			roundActive = false;
+			roundNumber = 0;
+			hashPendingRound = -1;
+			localRoundHash = null;
+			remoteHashRound = -1;
+			remoteRoundHash = null;
+			hashResolved = true;
+			queueLock.notifyAll();
 		}
 	}
+
+	//***
+	// Queue state, for the GameScene co-op controls
+	//***
+
+	public static int localQueueSize() {
+		synchronized (queueLock) {
+			return localQueue.size();
+		}
+	}
+
+	public static int partnerQueueSize() {
+		synchronized (queueLock) {
+			return partnerQueueCount;
+		}
+	}
+
+	public static boolean isLocalReady() {
+		synchronized (queueLock) {
+			return localReady;
+		}
+	}
+
+	public static boolean isRemoteReady() {
+		synchronized (queueLock) {
+			return remoteReady;
+		}
+	}
+
+	public static boolean isRoundActive() {
+		synchronized (queueLock) {
+			return roundActive;
+		}
+	}
+
+	public static long roundNumber() {
+		synchronized (queueLock) {
+			return roundNumber;
+		}
+	}
+
+	//***
+	// Building and committing queues
+	//***
 
 	//input from the local player, for their own character (the hero on
 	//the host, player 2's character on the guest). Never applied
-	//directly: it becomes an order in the shared sequence.
+	//directly: it is appended to the local queue, and only runs when
+	//both players have committed with GO.
 	public static void submitLocalInput(String kind, int cell) {
+		if (!active) return;
+		int count;
+		synchronized (queueLock) {
+			//input is locked while a round runs, and once the local
+			//player has committed
+			if (roundActive || localReady) return;
+			localQueue.add(new Order(kind, cell));
+			count = localQueue.size();
+		}
+		sendQueueInfo(count);
+	}
+
+	public static void clearLocalQueue() {
+		if (!active) return;
+		synchronized (queueLock) {
+			if (roundActive || localReady || localQueue.isEmpty()) return;
+			localQueue.clear();
+		}
+		sendQueueInfo();
+	}
+
+	//the GO button: commit the local queue. The guest sends its queue
+	//to the host; the host starts the round once both queues are in.
+	public static void pressGo() {
 		if (!active || net == null) return;
-		if (role == Role.HOST) {
-			assignOrder("hero", kind, cell);
-		} else if (role == Role.GUEST) {
-			netSend("{\"type\":\"input\",\"kind\":\"" + kind + "\",\"cell\":" + cell + "}");
+		String queueMsg = null;
+		boolean startNow = false;
+		synchronized (queueLock) {
+			if (roundActive || localReady || localQueue.isEmpty()) return;
+			localReady = true;
+			if (role == Role.GUEST) {
+				queueMsg = "{\"type\":\"queue\",\"orders\":"
+						+ encodeOrders(localQueue) + "}";
+			} else {
+				startNow = remoteReady;
+			}
 		}
+		if (queueMsg != null) netSend(queueMsg);
+		if (startNow) startRound();
 	}
 
-	//host only: give an input the next sequence number, broadcast it
-	//as an order, and queue it locally, all as one step
-	private static void assignOrder(String charName, String kind, int cell) {
-		long seq;
-		synchronized (pipelineLock) {
-			seq = ++lastSeq;
-			pending.put(seq, new Order(charName, kind, cell));
-			pipelineLock.notifyAll();
+	private static void sendQueueInfo() {
+		int count;
+		synchronized (queueLock) {
+			count = localQueue.size();
 		}
-		netSend("{\"type\":\"order\",\"seq\":" + seq
-				+ ",\"char\":\"" + charName + "\""
-				+ ",\"kind\":\"" + kind + "\""
-				+ ",\"cell\":" + cell + "}");
+		sendQueueInfo(count);
 	}
 
-	private static void enqueueOrder(long seq, Order order) {
-		synchronized (pipelineLock) {
-			pending.put(seq, order);
-			pipelineLock.notifyAll();
-		}
+	private static void sendQueueInfo(int count) {
+		if (!active) return;
+		netSend("{\"type\":\"queueInfo\",\"count\":" + count + "}");
 	}
 
-	private static void startApplierOnce() {
-		synchronized (pipelineLock) {
-			if (applierStarted) return;
-			applierStarted = true;
+	//host only: both queues are committed, so broadcast them as the
+	//next round and start executing it locally
+	private static void startRound() {
+		String msg;
+		synchronized (queueLock) {
+			if (role != Role.HOST || roundActive || !localReady || !remoteReady) return;
+			roundNumber++;
+			roundHeroQueue.clear();
+			roundHeroQueue.addAll(localQueue);
+			roundAllyQueue.clear();
+			roundAllyQueue.addAll(remoteQueue);
+			msg = "{\"type\":\"round\",\"round\":" + roundNumber
+					+ ",\"hero\":" + encodeOrders(roundHeroQueue)
+					+ ",\"ally\":" + encodeOrders(roundAllyQueue) + "}";
+			roundActive = true;
+			queueLock.notifyAll();
 		}
-		Thread t = new Thread(CoopSession::applyLoop, "CoopOrderApplier");
+		netSend(msg);
+	}
+
+	//***
+	// The round executor
+	//***
+
+	private static void startExecutorOnce() {
+		synchronized (queueLock) {
+			if (executorStarted) return;
+			executorStarted = true;
+		}
+		Thread t = new Thread(CoopSession::executeLoop, "CoopRoundExecutor");
 		t.setDaemon(true);
 		t.start();
 	}
 
-	//applies orders strictly in sequence, one at a time. This is the
-	//only place session orders are ever applied.
-	private static void applyLoop() {
+	//waits for rounds and executes them, for the life of the process.
+	//All state it works on is the session's static queue state, so a
+	//session can end (even mid-round) and a new one start around it.
+	private static void executeLoop() {
 		while (true) {
-			Order order = null;
-			long seq = -1;
-			synchronized (pipelineLock) {
-				if (active && Dungeon.hero != null && Dungeon.level != null) {
-					order = pending.get(nextApplySeq);
-					if (order != null) {
-						seq = nextApplySeq;
-						pending.remove(nextApplySeq);
-					}
-				}
+			boolean go;
+			synchronized (queueLock) {
+				go = active && roundActive;
 			}
-			if (order == null) {
-				sleep(15);
+			if (!go) {
+				sleep(25);
 				continue;
 			}
+			runRound();
+		}
+	}
 
-			applyOrder(order);
-
-			synchronized (pipelineLock) {
-				nextApplySeq = seq + 1;
+	//executes one round. The two queues run down in alternation, hero
+	//first, one order at a time, each driven the way a player's input
+	//would drive it. The round ends as soon as the character whose
+	//turn it is has no orders left; the other character's unexecuted
+	//orders stay queued for the next round.
+	//
+	//Note the executor cannot key whose order is next off who is
+	//parked: control (and so parking) rests with the local player's
+	//character between orders, which differs between the two clients.
+	//Alternation is the same on both, which is what keeps them in
+	//lockstep.
+	private static void runRound() {
+		boolean heroTurn = true;
+		while (true) {
+			synchronized (queueLock) {
+				if (!roundActive) return; //session ended mid-round
+			}
+			if (Dungeon.hero == null || Dungeon.level == null) {
+				//mid floor transition: pause until the run is live again
+				sleep(50);
+				continue;
+			}
+			if (!Dungeon.hero.isAlive()) {
+				endRound();
+				return;
+			}
+			PlayerAlly ally = PlayerAlly.findAlly();
+			if (ally != null && !ally.isAlive()) {
+				endRound();
+				return;
 			}
 
-			if (seq % 10 == 0) {
-				hashCheckpoint(seq);
+			if (!waitForSettle()) {
+				synchronized (queueLock) {
+					if (!roundActive) return; //session ended while waiting
+				}
+				//the settle never came: abandon the round rather than
+				//drive characters from an unsettled state. The
+				//round-end hash check will flag any divergence.
+				endRound();
+				return;
+			}
+
+			synchronized (queueLock) {
+				if (!roundActive) return;
+			}
+			if (Dungeon.hero == null || Dungeon.level == null) continue;
+			if (!Dungeon.hero.isAlive()) {
+				endRound();
+				return;
+			}
+			ally = PlayerAlly.findAlly();
+			if (ally != null && !ally.isAlive()) {
+				endRound();
+				return;
+			}
+
+			if (heroTurn) {
+				Order next = peekRoundOrder(roundHeroQueue);
+				if (next == null) {
+					endRound();
+					return;
+				}
+				applyOrder(false, next);
+				heroTurn = false;
+			} else {
+				Order next = ally == null ? null : peekRoundOrder(roundAllyQueue);
+				if (next == null) {
+					endRound();
+					return;
+				}
+				applyOrder(true, next);
+				heroTurn = true;
 			}
 		}
 	}
 
-	//drives one order's character the way a player's input would,
-	//mirroring CoopHarness.runOrder: control sits with the acting
-	//character while the order runs, then returns to the local
-	//player's character
-	private static void applyOrder(Order order) {
+	private static Order peekRoundOrder(ArrayList<Order> queue) {
+		synchronized (queueLock) {
+			return queue.isEmpty() ? null : queue.get(0);
+		}
+	}
+
+	//settled means the simulation is quiesced: player 2's character
+	//has no orders in flight, and the controlled character is parked
+	//awaiting input. Which character is parked depends on who is
+	//controlled: with the hero controlled the hero parks (hero.ready);
+	//with player 2's character controlled it parks (isAwaitingInput)
+	//while the hero hold-turns, and the actor thread blocks on the
+	//parked character, which is what quiesces everything else.
+	//Returns false if the round ended while waiting, or on a long
+	//timeout.
+	private static boolean waitForSettle() {
+		long deadline = System.currentTimeMillis() + 30_000;
+		while (System.currentTimeMillis() < deadline) {
+			synchronized (queueLock) {
+				if (!roundActive) return false;
+			}
+			if (Dungeon.hero == null || Dungeon.level == null) {
+				sleep(25);
+				continue;
+			}
+			PlayerAlly ally = PlayerAlly.findAlly();
+			boolean heroParked = Dungeon.hero.ready && Dungeon.hero.curAction == null;
+			boolean allyParked = ally != null && ally.isAwaitingInput();
+			boolean allyDone = ally == null || !ally.hasOrders();
+			if (allyDone && (heroParked || allyParked)) {
+				return true;
+			}
+			//release the hero's park so a still-busy ally's turns can run
+			if (heroParked && !allyDone) {
+				Dungeon.hero.next();
+			}
+			sleep(15);
+		}
+		return false;
+	}
+
+	//drives one order's character the way a player's input would:
+	//control sits with the acting character while the order runs,
+	//then returns to the local player's character
+	private static void applyOrder(boolean allyTarget, Order order) {
+		//the order leaves its round queue as it is issued; whatever is
+		//still in the round queues at round end becomes the standing
+		//queues again
+		synchronized (queueLock) {
+			if (allyTarget) {
+				roundAllyQueue.remove(order);
+			} else {
+				roundHeroQueue.remove(order);
+			}
+		}
+
 		PlayerAlly ally = PlayerAlly.findAlly();
-		boolean allyTarget = "ally".equals(order.charName);
 
 		PlayerAlly.setControlled(allyTarget && ally != null);
 
@@ -604,61 +920,100 @@ public class CoopSession {
 		//hand control back to the local player's character
 		PlayerAlly.setControlled(role == Role.GUEST);
 
-		//then wait for the whole simulation to settle (hero parked
-		//with nothing in progress, player 2's character without
-		//orders) before the next order or a hash checkpoint, so hash
-		//points here mean exactly what they mean in the determinism
-		//harness: a fully quiesced state on both clients
-		long settleDeadline = System.currentTimeMillis() + 30_000;
-		while (System.currentTimeMillis() < settleDeadline) {
-			PlayerAlly a = PlayerAlly.findAlly();
-			boolean heroSettled = Dungeon.hero == null
-					|| (Dungeon.hero.ready && Dungeon.hero.curAction == null);
-			boolean allySettled = a == null || !a.hasOrders();
-			if (heroSettled && allySettled) break;
-			//release the hero's park so a still-busy ally's turns run
-			if (heroSettled) {
-				Dungeon.hero.next();
+		//then wait for the whole simulation to settle before the next
+		//order or the round-end hash, so hash points are fully
+		//quiesced states on both clients
+		waitForSettle();
+	}
+
+	//ends the current round: unexecuted orders become the standing
+	//queues again, the ready flags clear, and both sides hash the
+	//settled state they just reached and cross-check it
+	private static void endRound() {
+		final long round;
+		synchronized (queueLock) {
+			if (!roundActive) return;
+			roundActive = false;
+			round = roundNumber;
+			if (role == Role.HOST) {
+				localQueue.clear();
+				localQueue.addAll(roundHeroQueue);
+				partnerQueueCount = roundAllyQueue.size();
+			} else {
+				localQueue.clear();
+				localQueue.addAll(roundAllyQueue);
+				partnerQueueCount = roundHeroQueue.size();
 			}
-			sleep(15);
+			roundHeroQueue.clear();
+			roundAllyQueue.clear();
+			localReady = false;
+			remoteReady = false;
+			remoteQueue.clear();
+			//arm this round's hash confirmation, keeping a guest hash
+			//that arrived before our own round end got here
+			hashPendingRound = round;
+			localRoundHash = null;
+			if (remoteHashRound != round) {
+				remoteRoundHash = null;
+			}
+			hashResolved = false;
+		}
+		sendQueueInfo();
+
+		//the probe draw inside the hash advances the shared
+		//generator, so this must happen exactly once per round per
+		//client, here and nowhere else
+		String hash = CoopState.stateHashHex();
+		if (role == Role.GUEST) {
+			netSend("{\"type\":\"roundHash\",\"round\":" + round
+					+ ",\"hash\":\"" + hash + "\"}");
+			startHashWatchdog(round);
+		} else {
+			boolean resolveNow;
+			synchronized (queueLock) {
+				localRoundHash = hash;
+				resolveNow = remoteHashRound == round && remoteRoundHash != null;
+			}
+			if (resolveNow) {
+				resolveRoundHash(round);
+			} else {
+				startHashWatchdog(round);
+			}
 		}
 	}
 
-	//***
-	// Periodic hash checks (every 10th applied order)
-	//***
-
-	private static final Object hashLock = new Object();
-	private static final HashMap<Long, String> localHashes = new HashMap<>();
-	private static final HashMap<Long, String> remoteHashes = new HashMap<>();
-	private static final HashSet<Long> desyncReported = new HashSet<>();
-
-	private static void hashCheckpoint(long seq) {
-		String hash = CoopHarness.stateHashHex();
-		if (role == Role.HOST) {
-			synchronized (hashLock) {
-				localHashes.put(seq, hash);
-			}
-			checkHash(seq);
-		} else if (role == Role.GUEST) {
-			netSend("{\"type\":\"hash\",\"seq\":" + seq + ",\"hash\":\"" + hash + "\"}");
-		}
-	}
-
-	//host only: once both sides' hashes for a sequence are in, compare
-	private static void checkHash(long seq) {
-		synchronized (hashLock) {
-			String local = localHashes.get(seq);
-			String remote = remoteHashes.get(seq);
+	//host only: once both sides' hashes for a round are in, compare
+	private static void resolveRoundHash(long round) {
+		String local, remote;
+		synchronized (queueLock) {
+			if (hashResolved || hashPendingRound != round) return;
+			local = localRoundHash;
+			remote = remoteRoundHash;
 			if (local == null || remote == null) return;
-			localHashes.remove(seq);
-			remoteHashes.remove(seq);
-			if (local.equals(remote)) return;
-			if (!desyncReported.add(seq)) return;
+			hashResolved = true;
 		}
-		GLog.w("Desync at order " + seq + ": the two games have diverged!");
-		netSend("{\"type\":\"desync\",\"seq\":" + seq + "}");
-		fireListenerDesync(seq);
+		if (local.equals(remote)) {
+			netSend("{\"type\":\"roundOk\",\"round\":" + round + "}");
+		} else {
+			GLog.w("Desync in round " + round + ": the two games have diverged!");
+			netSend("{\"type\":\"desync\",\"round\":" + round + "}");
+			fireListenerDesync(round);
+		}
+	}
+
+	//if the partner's half of a round's hash check doesn't arrive in
+	//time, say so: silence here would look exactly like sync
+	private static void startHashWatchdog(final long round) {
+		Thread t = new Thread(() -> {
+			sleep(15_000);
+			synchronized (queueLock) {
+				if (!active || hashResolved || hashPendingRound != round) return;
+				hashResolved = true; //warn only once per round
+			}
+			GLog.w("Partner did not confirm sync for round " + round + ".");
+		}, "CoopHashWatchdog");
+		t.setDaemon(true);
+		t.start();
 	}
 
 	//***
@@ -688,9 +1043,9 @@ public class CoopSession {
 		if (l != null) postToRender(l::onPeerJoined);
 	}
 
-	private static void fireListenerDesync(long seq) {
+	private static void fireListenerDesync(long round) {
 		Listener l = listener;
-		if (l != null) postToRender(() -> l.onDesync(seq));
+		if (l != null) postToRender(() -> l.onDesync(round));
 	}
 
 	private static HeroClass parseHeroClass(String name) {
@@ -782,5 +1137,82 @@ public class CoopSession {
 	private static int jsonInt(String line, String key, int fallback) {
 		long v = jsonLong(line, key, Long.MIN_VALUE);
 		return v == Long.MIN_VALUE ? fallback : (int) v;
+	}
+
+	//orders travel as an array of strings: "C:<cell>" for a tap on a
+	//cell, "W" for a wait
+	private static String encodeOrders(ArrayList<Order> orders) {
+		StringBuilder sb = new StringBuilder("[");
+		for (int i = 0; i < orders.size(); i++) {
+			if (i > 0) sb.append(',');
+			Order o = orders.get(i);
+			sb.append('"');
+			if ("WAIT".equals(o.kind)) {
+				sb.append('W');
+			} else {
+				sb.append("C:").append(o.cell);
+			}
+			sb.append('"');
+		}
+		return sb.append(']').toString();
+	}
+
+	//reads the order array stored under a key. Tolerant like the rest
+	//of these helpers: anything malformed yields an empty list.
+	private static ArrayList<Order> parseOrders(String line, String key) {
+		ArrayList<Order> orders = new ArrayList<>();
+		String needle = "\"" + key + "\"";
+		int arrayStart = -1;
+		int from = 0;
+		while (arrayStart < 0) {
+			int i = line.indexOf(needle, from);
+			if (i < 0) return orders;
+			int prev = i - 1;
+			while (prev >= 0 && line.charAt(prev) == ' ') prev--;
+			int next = i + needle.length();
+			while (next < line.length() && line.charAt(next) == ' ') next++;
+			if (prev >= 0 && (line.charAt(prev) == '{' || line.charAt(prev) == ',')
+					&& next < line.length() && line.charAt(next) == ':') {
+				int p = next + 1;
+				while (p < line.length() && line.charAt(p) == ' ') p++;
+				if (p < line.length() && line.charAt(p) == '[') {
+					arrayStart = p;
+				} else {
+					return orders; //key found, but its value isn't an array
+				}
+			} else {
+				from = i + 1;
+			}
+		}
+
+		int p = arrayStart + 1;
+		while (p < line.length() && orders.size() < 1000) {
+			char c = line.charAt(p);
+			if (c == ']') break;
+			if (c == '"') {
+				int end = line.indexOf('"', p + 1);
+				if (end < 0) break;
+				Order o = decodeOrder(line.substring(p + 1, end));
+				if (o != null) orders.add(o);
+				p = end + 1;
+			} else {
+				p++;
+			}
+		}
+		return orders;
+	}
+
+	private static Order decodeOrder(String s) {
+		if (s.equals("W")) {
+			return new Order("WAIT", -1);
+		}
+		if (s.startsWith("C:")) {
+			try {
+				return new Order("CELL", Integer.parseInt(s.substring(2)));
+			} catch (NumberFormatException e) {
+				return null;
+			}
+		}
+		return null;
 	}
 }

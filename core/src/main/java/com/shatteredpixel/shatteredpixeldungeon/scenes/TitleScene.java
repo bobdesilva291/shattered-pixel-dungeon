@@ -26,7 +26,7 @@ import com.shatteredpixel.shatteredpixeldungeon.Badges;
 import com.shatteredpixel.shatteredpixeldungeon.Chrome;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.GamesInProgress;
-import com.shatteredpixel.shatteredpixeldungeon.coop.CoopHarness;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.SPDSettings;
 import com.shatteredpixel.shatteredpixeldungeon.ShatteredPixelDungeon;
 import com.shatteredpixel.shatteredpixeldungeon.effects.BannerSprites;
@@ -319,9 +319,9 @@ public class TitleScene extends PixelScene {
 
 		fadeIn();
 
-		//multiplayer fork (phase 3): auto-starts a run when the co-op
-		//determinism harness is enabled
-		CoopHarness.onTitleScene();
+		//multiplayer fork (phase 3): arriving at the title screen after
+		//a run ends any online session that run belonged to
+		CoopSession.onTitleScene();
 	}
 
 	private float uiAlpha;
