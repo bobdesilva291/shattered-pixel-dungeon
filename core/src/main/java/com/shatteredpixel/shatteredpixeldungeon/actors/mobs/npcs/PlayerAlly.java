@@ -457,9 +457,7 @@ public class PlayerAlly extends DirectableAlly {
 				int input = CoopSession.allyInputPoint(this);
 				if (input == CoopSession.INPUT_FED) {
 					//an order was fed: loop back and execute a step
-					//of it. If the feed spent this turn itself (the
-					//budget remainder being waited out), there is
-					//no order to step: the turn is simply spent.
+					//of it
 					if (hasOrders()) {
 						continue;
 					}
@@ -499,15 +497,6 @@ public class PlayerAlly extends DirectableAlly {
 			spend(TICK);
 			return true;
 		}
-	}
-
-	//multiplayer fork (coop26): spend leftover committed time
-	//standing still, called by the session at this character's
-	//input point when an earlier order finished before the time
-	//its player committed. Actor.spend is protected, so the
-	//spend itself has to happen inside the character.
-	public void spendCommittedTime(float time) {
-		spend(time);
 	}
 
 	//items the ally walks onto go into the hero's (shared, for now) inventory,
