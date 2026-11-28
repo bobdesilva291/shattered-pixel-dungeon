@@ -969,9 +969,11 @@ public class CoopSession {
 		}
 		if ("WAIT".equals(o.kind)) {
 			hero.rest(false);
+			System.out.println("COOPDIAG feedHero WAIT");
 			return true;
 		}
-		hero.handle(o.cell);
+		System.out.println("COOPDIAG feedHero CELL " + o.cell
+				+ " handle=" + hero.handle(o.cell));
 		return true;
 	}
 
@@ -992,9 +994,13 @@ public class CoopSession {
 		}
 		if ("WAIT".equals(o.kind)) {
 			ally.queueWait();
+			System.out.println("COOPDIAG feedAlly WAIT");
 			return true;
 		}
-		return ally.handleCell(o.cell);
+		boolean handled = ally.handleCell(o.cell);
+		System.out.println("COOPDIAG feedAlly CELL " + o.cell
+				+ " handle=" + handled);
+		return handled;
 	}
 
 	//***
@@ -1185,6 +1191,7 @@ public class CoopSession {
 	//is the only exit from the park (the render thread's update
 	//loop then wakes the actor thread, as with ordinary input)
 	private static void releaseParked() {
+		System.out.println("COOPDIAG releaseParked");
 		if (Dungeon.hero != null) {
 			Dungeon.hero.next();
 		}
