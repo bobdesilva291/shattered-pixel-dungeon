@@ -797,6 +797,10 @@ public class CoopSession {
 	//isn't ready to start (see heroInputPoint).
 	public static final int INPUT_FED = 0;
 	public static final int INPUT_PARK = 2;
+	//no order of our own, but the partner's slotted order can
+	//only be fed at their input point: yield a tick so the
+	//scheduler reaches them instead of parking on us (coop30)
+	public static final int INPUT_YIELD = 3;
 
 	//takes a character's slot: the slotted order, and the slot is
 	//empty afterwards. The readout's slot totals are recomputed
@@ -875,6 +879,23 @@ public class CoopSession {
 		if (!active || hero == null) return INPUT_PARK;
 		synchronized (queueLock) {
 			if (slotHero == null) {
+				//coop30: the partner's order is slotted and can
+				//only be fed at the partner's own input point.
+				//Parking here sleeps the actor thread on the
+				//hero, and the scheduler re-picks the hero first
+				//on every wake (ties go to the hero), so the
+				//partner's input point is never reached and the
+				//queued order starves until the hero queues
+				//something himself: the coop29 freeze, caught by
+				//the coop30diag trace. Yield instead (the caller
+				//lets a tick pass, the phase 2 hold's idiom),
+				//which moves the hero's counter past the
+				//partner's so the partner is picked and fed.
+				PlayerAlly ally = PlayerAlly.findAlly();
+				if (slotAlly != null && ally != null && ally.isAlive()) {
+					diag("HIP YIELD | " + diagState());
+					return INPUT_YIELD;
+				}
 				diag("HIP PARK noslot | " + diagState());
 				return INPUT_PARK;
 			}
@@ -891,9 +912,13 @@ public class CoopSession {
 			return INPUT_FED;
 		}
 		hero.handle(o.cell);
-		//if the order couldn't start an action (a target that
-		//vanished, an unreachable cell) it is consumed anyway and
-		//the hero parks at the tail, like a fizzled tap in vanilla
+		if (hero.curAction == null) {
+			//the order started no action (a target that
+			//vanished, an unreachable cell): consumed anyway,
+			//like a fizzled tap in vanilla (COOPDIAG: logged
+			//because a fizzle fed the coop29 freeze's setup)
+			diag("HIP FED NOACTION " + o.kind + ":" + o.cell + " | " + diagState());
+		}
 		return INPUT_FED;
 	}
 
@@ -906,6 +931,15 @@ public class CoopSession {
 		if (!active || ally == null) return INPUT_PARK;
 		synchronized (queueLock) {
 			if (slotAlly == null) {
+				//coop30: the hero's yield, mirrored (see
+				//heroInputPoint): his slotted order feeds only
+				//at his input point, so don't park on the ally
+				//while it is pending.
+				Hero hero = Dungeon.hero;
+				if (slotHero != null && hero != null && hero.isAlive()) {
+					diag("AIP YIELD | " + diagState());
+					return INPUT_YIELD;
+				}
 				diag("AIP PARK noslot | " + diagState());
 				return INPUT_PARK;
 			}

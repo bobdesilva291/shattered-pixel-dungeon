@@ -495,6 +495,14 @@ public class PlayerAlly extends DirectableAlly {
 					}
 					return true;
 				}
+				if (input == CoopSession.INPUT_YIELD) {
+					//coop30: the hero's yield, mirrored (see
+					//CoopSession.heroInputPoint): let a tick pass
+					//so the scheduler reaches the hero's input
+					//point and feeds his slotted order.
+					spend(TICK);
+					return true;
+				}
 				//park like the controlled ally does, until input
 				//releases us: either we have no order yet, or ours
 				//is waiting on the both-must-queue gate (the hero

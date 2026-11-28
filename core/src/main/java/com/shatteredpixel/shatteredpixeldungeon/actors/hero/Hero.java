@@ -960,6 +960,15 @@ public class Hero extends Char {
 						}
 						return result;
 					}
+				} else if (input == CoopSession.INPUT_YIELD) {
+					//coop30: no order of ours, but the partner's
+					//slotted order can only be fed at their input
+					//point, which the scheduler cannot reach while
+					//we park (it re-picks us first on ties). Let a
+					//tick pass instead, the phase 2 hold's idiom,
+					//so the partner is picked and fed.
+					busy();
+					spendAndNext( TICK );
 				} else {
 					ready();
 				}
