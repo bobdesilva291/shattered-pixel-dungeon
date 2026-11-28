@@ -73,9 +73,11 @@ import java.util.function.Consumer;
 //A character with no action to feed parks, exactly like a local
 //player who hasn't clicked yet, and a parked character freezes the
 //whole actor thread: time stops for everyone until both characters
-//have work again. A park is a freeze point. The first park of a
-//freeze episode runs a checkpoint (both clients hash the state and
-//cross-check for desyncs), and the host uses the freeze to merge
+//have work again. A park is a freeze point. Every park runs a
+//checkpoint (both clients hash the state and cross-check for
+//desyncs; the checkpoint number is the park count, which is a
+//deterministic simulation quantity, unlike freeze episodes), and
+//the host uses the freeze to merge
 //the players' pending slots into the live slots and broadcast
 //them; a parked character is released when it has a live action
 //and the other character has work (a live action or one in
@@ -519,8 +521,7 @@ public class CoopSession {
 				String hash = jsonStr(line, "hash");
 				if (n <= 0 || hash == null) return;
 				synchronized (queueLock) {
-					remoteCheckNum = n;
-					remoteCheckHash = hash;
+					remoteCheckHashes.put(n, hash);
 				}
 				resolveCheck(n);
 				break;
@@ -702,15 +703,20 @@ public class CoopSession {
 	//true while the simulation is halted at a freeze point
 	private static boolean frozen = false;
 
-	//checkpoint confirmation, one per freeze episode: both sides
+	//checkpoint confirmation, one per park: both sides
 	//hash the frozen state, the guest sends its hash to the host,
 	//and the host answers checkOk or desync. The watchdog flags a
 	//confirmation that never arrives, so silence can't pass for sync.
 	private static long checkpointCounter = 0;
 	private static long hashPendingCheck = -1;
 	private static String localCheckHash = null;
-	private static long remoteCheckNum = -1;
-	private static String remoteCheckHash = null;
+	//host only: the guest's checkpoint hashes by checkpoint
+	//number. A small map, not a single slot: the guest can be a
+	//park or two ahead in wall-clock time, and a single slot
+	//would drop the earlier hash before the host's matching park
+	//arrives. Entries are evicted once they fall well behind.
+	private static final java.util.HashMap<Long, String> remoteCheckHashes
+			= new java.util.HashMap<>();
 	private static boolean checkResolved = true;
 	private static boolean desyncWarned = false;
 	//guest only: confirmations that arrived before our own park
@@ -741,8 +747,7 @@ public class CoopSession {
 			checkpointCounter = 0;
 			hashPendingCheck = -1;
 			localCheckHash = null;
-			remoteCheckNum = -1;
-			remoteCheckHash = null;
+			remoteCheckHashes.clear();
 			checkResolved = true;
 			desyncWarned = false;
 			lastCheckOk = -1;
@@ -1094,22 +1099,26 @@ public class CoopSession {
 
 	//called on the actor thread when a session character parks for
 	//input with an empty slot: the simulation is now frozen at an
-	//identical logical state on both clients. The first park of a
-	//freeze episode runs the checkpoint; then the host merges its
+	//identical logical state on both clients. The park runs a
+	//checkpoint; then the host merges its
 	//pending slots and broadcasts the live slots, and the guest
 	//applies any buffered broadcast. Either way, the freeze ends
 	//when the release rule (see computeReleaseLocked) says both
 	//characters have work again.
 	public static void onCharacterParked() {
 		if (!active) return;
-		boolean firstPark;
 		synchronized (queueLock) {
-			firstPark = !frozen;
 			frozen = true;
 		}
-		if (firstPark) {
-			beginCheckpoint();
-		}
+		//every park is a checkpoint (see beginCheckpoint): parks
+		//are deterministic simulation events, identical on both
+		//clients, so counting them keeps the checkpoint numbers
+		//aligned. Freeze episodes do not: whether a park starts a
+		//new episode depends on release timing, which is driven by
+		//wall-clock input arrival and drifted the numbering apart
+		//in coop13/14 ("did not confirm sync" for a checkpoint the
+		//partner had numbered differently).
+		beginCheckpoint();
 		if (role == Role.HOST) {
 			hostMergeAndMaybeRelease();
 		} else {
@@ -1219,10 +1228,12 @@ public class CoopSession {
 		}
 	}
 
-	//both sides hash the frozen state once per freeze episode. The
-	//probe draw inside the hash advances the shared generator, so
-	//this must happen exactly once per episode per client, here and
-	//nowhere else.
+	//both sides hash the state once per park, and the checkpoint
+	//number is the park count. The probe draw inside the hash
+	//advances the shared generator, so this must happen exactly
+	//once per park per client, here and nowhere else: the parks
+	//are the same events in the same order on both clients, so
+	//the draws (and the numbers) line up.
 	private static void beginCheckpoint() {
 		String hash = CoopState.stateHashHex();
 		final long n;
@@ -1243,9 +1254,7 @@ public class CoopSession {
 				armedResolved = lastCheckOk == n || lastDesyncCheck == n;
 				checkResolved = armedResolved;
 			}
-			if (remoteCheckNum != n) {
-				remoteCheckHash = null;
-			}
+			remoteCheckHashes.keySet().removeIf(k -> k < n - 8);
 		}
 		if (role == Role.GUEST) {
 			netSend("{\"type\":\"checkHash\",\"check\":" + n
@@ -1254,7 +1263,7 @@ public class CoopSession {
 		} else {
 			boolean resolveNow;
 			synchronized (queueLock) {
-				resolveNow = remoteCheckNum == n && remoteCheckHash != null;
+				resolveNow = remoteCheckHashes.containsKey(n);
 			}
 			if (resolveNow) {
 				resolveCheck(n);
@@ -1272,7 +1281,7 @@ public class CoopSession {
 		synchronized (queueLock) {
 			if (checkResolved || hashPendingCheck != n) return;
 			local = localCheckHash;
-			remote = remoteCheckHash;
+			remote = remoteCheckHashes.get(n);
 			if (local == null || remote == null) return;
 			equal = local.equals(remote);
 			checkResolved = true;
@@ -1288,10 +1297,14 @@ public class CoopSession {
 	}
 
 	//if the partner's half of a checkpoint doesn't arrive in time,
-	//say so: silence here would look exactly like sync
+	//say so: silence here would look exactly like sync. The wait
+	//is generous on purpose: pairing is by park count, and the
+	//partner's matching park can legitimately lag well behind
+	//this one (a long action on their side, a player thinking),
+	//so the warning is only for a confirmation that never comes
 	private static void startCheckWatchdog(final long n) {
 		Thread t = new Thread(() -> {
-			sleep(15_000);
+			sleep(45_000);
 			synchronized (queueLock) {
 				if (!active || checkResolved || hashPendingCheck != n) return;
 				checkResolved = true; //warn only once per checkpoint
