@@ -43,7 +43,6 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Blacksmith;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Ghost;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Imp;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
-import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Wandmaker;
 import com.shatteredpixel.shatteredpixeldungeon.items.Amulet;
 import com.shatteredpixel.shatteredpixeldungeon.items.Generator;
@@ -240,10 +239,6 @@ public class Dungeon {
 
 		Actor.clear();
 		Actor.resetNextID();
-
-		//multiplayer fork (phase 3): an online session arms lockstep
-		//here, and a guest's pending start forces the host's seed
-		CoopSession.onRunInit();
 
 		//offset seed slightly to avoid output patterns
 		Random.pushGenerator( seed+1 );

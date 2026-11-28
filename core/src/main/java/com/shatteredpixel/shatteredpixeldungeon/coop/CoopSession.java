@@ -22,77 +22,86 @@
 package com.shatteredpixel.shatteredpixeldungeon.coop;
 
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
-import com.shatteredpixel.shatteredpixeldungeon.GamesInProgress;
 import com.shatteredpixel.shatteredpixeldungeon.ShatteredPixelDungeon;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroAction;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
+import com.shatteredpixel.shatteredpixeldungeon.items.Item;
 import com.shatteredpixel.shatteredpixeldungeon.levels.Level;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
-import com.shatteredpixel.shatteredpixeldungeon.scenes.InterlevelScene;
+import com.shatteredpixel.shatteredpixeldungeon.scenes.TitleScene;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.PlayerAllySprite;
-import com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator;
 import com.shatteredpixel.shatteredpixeldungeon.utils.GLog;
 import com.watabou.noosa.Game;
+import com.watabou.utils.Bundle;
 import com.watabou.utils.Callback;
-import com.watabou.utils.Random;
+import com.watabou.utils.PathFinder;
+import com.watabou.utils.Reflection;
+import com.watabou.utils.Signal;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.function.Consumer;
 
 //multiplayer fork (phase 3): an online co-op session over the relay,
-//using input lockstep. Both clients run the full simulation; only
-//player inputs cross the network.
+//host-authoritative. The HOST runs the one true simulation —
+//essentially the phase 2 local game, with player 2's inputs
+//arriving over the network as intents. The GUEST NEVER SIMULATES:
+//it holds a puppet copy of the floor, built from a host-sent floor
+//snapshot and kept current by host-sent deltas, and sends intents
+//only. There is one simulation, so the two clients cannot diverge;
+//a lost or stale delta is cosmetic and self-heals on the next
+//update or snapshot. (This replaced the coop7–16 input lockstep,
+//whose two simulations kept desyncing on viewer-dependent state.)
 //
-//There is no driver thread: the game's own Actor system is the
-//scheduler. Each character, at its in-sim input point (where local
-//play would park it for input), feeds its one slotted action
-//instead: the hero from player 1's slot in Hero.act(), player 2's
-//character from its slot in PlayerAlly.act(). The action is
-//executed by the game's own action code, one step per turn, so
-//both players advance simultaneously, interleaved with enemies by
-//accumulated time, at their real speeds.
+//On the host there is no driver thread for play: the game's own
+//Actor system is the scheduler. Each character, at its in-sim
+//input point (where local play would park it for input), feeds its
+//one slotted action instead: the hero from player 1's slot in
+//Hero.act(), player 2's character from its slot in
+//PlayerAlly.act(). The action is executed by the game's own action
+//code, one step per turn, so both players advance simultaneously,
+//interleaved with enemies by accumulated time, at their real
+//speeds.
 //
 //Like the base game, each player has ONE current action, not a
-//list: a fresh click replaces the previous action. A click for a
+//list: a fresh input replaces the previous one. An input for a
 //character with nothing in flight replaces its pending slot (which
-//becomes the live slot at the next freeze merge); a click for a
-//character mid-action becomes a redirect, broadcast by the host
-//with the in-flight action's serial and an effective time a short
-//delay out, and applied in-sim at the first actuation at or after
-//that time, exactly like a click landing mid-action in local play.
+//becomes the live slot at the next freeze merge); an input for a
+//character mid-action replaces the in-flight action directly, the
+//phase 2 local way (Hero.handle / PlayerAlly.handleCell, exactly
+//like a click landing mid-action in local play). The host makes
+//that call at routing time from the per-character busy flags the
+//sim flips at its input points; it is a single-machine decision,
+//so there is nothing to agree on.
 //
 //A character with no action to feed parks, exactly like a local
 //player who hasn't clicked yet, and a parked character freezes the
 //whole actor thread: time stops for everyone until both characters
-//have work again. A park is a freeze point. Every park runs a
-//checkpoint (both clients hash the state and cross-check for
-//desyncs; the checkpoint number is the park count, which is a
-//deterministic simulation quantity, unlike freeze episodes), and
-//the host uses the freeze to merge
-//the players' pending slots into the live slots and broadcast
-//them; a parked character is released when it has a live action
-//and the other character has work (a live action or one in
-//flight), and play resumes.
+//have work again. A park is a freeze point, and the host uses the
+//freeze to merge the players' pending slots into the live slots; a
+//parked character is released when it has a live action and the
+//other character has work (a live action or one in flight), and
+//play resumes.
 //
-//Inputs never touch the live slots directly. The host sequences
-//every input (its own directly, the guest's via qadd messages)
-//into a pending slot or a redirect, and pending slots merge into
-//the live slots only at freeze points, so the live slots change
-//only at identical logical points on both clients (in-sim
-//consumption, in-sim interrupt zeroing, and the freeze broadcast).
 //An interrupt for either character (damage, an attack whiff, a
-//newly seen enemy) zeroes both live slots, the host's pending
-//slots, and any stored redirects, in-sim, identically on both
-//clients. Entirely inert when no session is active.
+//newly seen enemy) zeroes both characters' slots, host-side only:
+//the guest has no slots and no simulation to interrupt. Entirely
+//inert when no session is active.
 public class CoopSession {
 
 	public enum Role { HOST, GUEST }
@@ -101,7 +110,6 @@ public class CoopSession {
 	public interface Listener {
 		void onPeerJoined();
 		void onPeerLeft();
-		void onDesync(long check);
 		void onError(String error);
 	}
 
@@ -116,6 +124,12 @@ public class CoopSession {
 	public static volatile boolean guestPresent = false;
 	public static volatile boolean started = false;
 
+	//guest only: puppet mode, true once a floor snapshot has been
+	//loaded and until the guest reaches the title screen. While it
+	//is set, the guest's restored actors are display puppets and
+	//Actor.process() is gated off (see Actor), so they never act.
+	public static volatile boolean puppetMode = false;
+
 	private static volatile Listener listener = null;
 
 	//relay handshake: 0 = none, 1 = host awaiting "created",
@@ -125,11 +139,6 @@ public class CoopSession {
 	private static volatile boolean intentionalClose = false;
 	private static volatile Consumer<String> pendingOnCode = null;
 	private static volatile Consumer<String> pendingOnError = null;
-
-	//guest side: a received "start" waiting for the run's Dungeon.init
-	private static volatile boolean pendingStart = false;
-	private static volatile long pendingSeed = 0;
-	private static volatile HeroClass pendingHeroClass = null;
 
 	private static boolean partnerHintShown = false;
 
@@ -149,41 +158,21 @@ public class CoopSession {
 	// Hooks
 	//***
 
-	//called from Dungeon.init()
-	public static void onRunInit() {
-		if (!active) return;
-
-		//any run played inside a session runs with the RNG locked down
-		Random.setLockstepMode(true);
-
-		if (pendingStart) {
-			//guest: the host's seed defines the shared run
-			Dungeon.seed = pendingSeed;
-			pendingStart = false;
-		}
-	}
-
 	//called from GameScene.create()
 	public static void onGameSceneCreate() {
 		if (!active) return;
 
-		//Dungeon.init() calls Random.resetGenerators() after onRunInit(),
-		//discarding the seeded base generator, so seed it again now that
-		//the run is live
-		Random.seedBase(Dungeon.seed);
-
 		if (role == Role.GUEST) {
-			//the guest's view belongs to player 2's character: fog and
-			//camera follow it (Dungeon.viewer keys off the control
-			//flag). Control is never toggled by input in a session, so
-			//set it once here; setControlled is idempotent, and the
-			//hero's feed branch in Hero.act() runs before the phase 2
-			//hold branch, so this cannot stall the hero's turns.
+			//the guest's view belongs to player 2's character: fog
+			//and camera follow it (Dungeon.viewer keys off the
+			//control flag). Control is never toggled by input in a
+			//session, so set it once here; setControlled is
+			//idempotent.
 			PlayerAlly.setControlled(true);
 		}
 
-		if (role == Role.HOST && !started && guestPresent) {
-			sendStart();
+		if (role == Role.HOST) {
+			maybeStartGuestRun();
 		}
 	}
 
@@ -193,6 +182,9 @@ public class CoopSession {
 	//with a room open, guest waiting for the start) lives on the title
 	//screen and must survive it.
 	public static void onTitleScene() {
+		//reaching the title also ends any puppet display: the actor
+		//gate must not outlive the game scene it was gating
+		puppetMode = false;
 		if (active && started) {
 			endSession();
 		}
@@ -208,6 +200,7 @@ public class CoopSession {
 			return;
 		}
 		resetQueueState();
+		resetSyncState();
 		intentionalClose = false;
 		partnerHintShown = false;
 		handshake = 1;
@@ -222,6 +215,7 @@ public class CoopSession {
 			return;
 		}
 		resetQueueState();
+		resetSyncState();
 		intentionalClose = false;
 		partnerHintShown = false;
 		handshake = 2;
@@ -249,12 +243,16 @@ public class CoopSession {
 		roomCode = null;
 		guestPresent = false;
 		started = false;
-		pendingStart = false;
 		handshake = 0;
 		connecting = false;
 		listener = null;
+		stopDeltaThread();
+		detachLogListener();
 		resetQueueState();
-		Random.setLockstepMode(false);
+		resetSyncState();
+		//puppetMode is deliberately NOT cleared here: if the guest
+		//is still in its game scene, its actor thread must stay
+		//gated until the title scene clears it (onTitleScene)
 	}
 
 	//the relay endpoint: COOP_RELAY env var ("host:port") wins,
@@ -339,9 +337,16 @@ public class CoopSession {
 	private static void onPeerGone() {
 		if (!active) return;
 		GLog.w("partner disconnected");
+		boolean wasPuppet = puppetMode;
 		Listener l = listener;
 		endSession();
 		if (l != null) postToRender(l::onPeerLeft);
+		if (wasPuppet) {
+			//the guest was displaying a puppet floor: leave the game
+			//scene for the title (which clears puppetMode, so the
+			//actor gate holds until the switch lands)
+			postToRender(() -> Game.switchScene(TitleScene.class));
+		}
 	}
 
 	//***
@@ -406,16 +411,10 @@ public class CoopSession {
 				if (role != Role.HOST) return;
 				guestPresent = true;
 				fireListenerPeerJoined();
-				//if the host is already inside a run, the guest can
-				//start right away; otherwise the GameScene hook sends
-				//the start once the host begins one
-				postToRender(() -> {
-					if (role == Role.HOST && !started
-							&& ShatteredPixelDungeon.scene() instanceof GameScene
-							&& Dungeon.hero != null) {
-						sendStart();
-					}
-				});
+				//if the host is already inside a run, the guest's run
+				//starts right away; otherwise the GameScene hook
+				//starts it once the host begins one
+				postToRender(CoopSession::maybeStartGuestRun);
 				break;
 			}
 			case "peer_left": {
@@ -427,127 +426,59 @@ public class CoopSession {
 				break;
 			}
 			case "start": {
+				//guest only: the host has begun the shared run. The
+				//guest does NOT start a run of its own: it waits for
+				//the first floor snapshot and loads that as a puppet
+				//display (see applyFloor)
 				if (role != Role.GUEST || started) return;
 				started = true;
-				pendingSeed = jsonLong(line, "seed", 0);
-				pendingHeroClass = parseHeroClass(jsonStr(line, "heroClass"));
-				pendingStart = true;
-				postToRender(CoopSession::autoStartGuestRun);
 				break;
 			}
-			case "qadd": {
-				//host only: the guest's click for player 2's
-				//character. The host sequences it like its own
-				//inputs: a pending-slot replace, or a redirect when
-				//the character is mid-action. Nothing merges into
-				//the live slots outside freeze points.
+			case "intent": {
+				//host only: the guest's input for player 2's
+				//character. The host routes it through the same
+				//slot logic as its own taps (see hostRouteInput)
 				if (role != Role.HOST) return;
 				Order o = decodeOrder(jsonStr(line, "order"));
 				if (o == null) return;
-				hostSequenceInput(false, o);
+				hostRouteInput(false, o);
 				break;
 			}
 			case "qclear": {
-				//host only: the guest takes back its pending slot
-				//and any stored redirect for its character. Live
-				//slots belong to the running simulation and are
-				//never cleared from outside it.
+				//host only: the guest takes back its pending slot.
+				//Live slots and in-flight actions belong to the
+				//running simulation and are never cleared from
+				//outside it.
 				if (role != Role.HOST) return;
 				synchronized (queueLock) {
 					pendingAlly = null;
-					allyRedirect = null;
 					recomputePendingTicksLocked();
 				}
-				broadcastQueueInfo();
 				break;
 			}
-			case "redirect": {
-				//guest only: the host sequenced a click against a
-				//character's in-flight action. Stored as-is; the
-				//in-sim apply check decides if and when it lands,
-				//identically on both clients. (The host stores its
-				//own copy at sequencing time, through the same
-				//storeRedirect path.)
+			case "needFloor": {
+				//host only: the guest's recovery path. Snapshots are
+				//idempotent, so just send the current floor again.
+				//Posted to the render thread, where snapshot building
+				//races the simulation least.
+				if (role != Role.HOST || !started) return;
+				postToRender(CoopSession::sendFloorSnapshot);
+				break;
+			}
+			case "floor": {
+				//guest only: a full floor snapshot; loads as the
+				//puppet display on the render thread
 				if (role != Role.GUEST) return;
-				String ch = jsonStr(line, "char");
-				long serial = jsonLong(line, "serial", -1);
-				float at = jsonFloat(line, "at", -1);
-				Order o = decodeOrder(jsonStr(line, "order"));
-				if (ch == null || serial < 0 || at < 0 || o == null) return;
-				if (ch.equals("hero")) {
-					storeRedirect(true, serial, at, o);
-				} else if (ch.equals("ally")) {
-					storeRedirect(false, serial, at, o);
-				}
+				String data = jsonStr(line, "data");
+				if (data == null) return;
+				postToRender(() -> applyFloor(data));
 				break;
 			}
-			case "queueInfo": {
-				//guest only: the host's pending-append tick totals,
-				//so the guest's readout can include pending slots that
-				//haven't merged yet, matching the host's own readout
+			case "delta": {
+				//guest only: one batch of state changes from the
+				//host, applied to the puppets on the render thread
 				if (role != Role.GUEST) return;
-				float hero = jsonFloat(line, "heroPending", -1);
-				float ally = jsonFloat(line, "allyPending", -1);
-				if (hero < 0 || ally < 0) return;
-				synchronized (queueLock) {
-					guestHeroPendingTicks = hero;
-					guestAllyPendingTicks = ally;
-				}
-				break;
-			}
-			case "queues": {
-				//guest only: the live slots as merged by the host at
-				//a freeze point, one order per character at most
-				//(the arrays carry 0 or 1 elements). Buffered on
-				//receipt, and applied only at our own freeze point
-				//(or immediately if we are already frozen there),
-				//which is the same logical point the host broadcast
-				//from. Applying it mid-flow could skip a park the
-				//host's checkpoint expects.
-				if (role != Role.GUEST) return;
-				ArrayList<Order> heroOrders = parseOrders(line, "hero");
-				ArrayList<Order> allyOrders = parseOrders(line, "ally");
-				synchronized (queueLock) {
-					bufferedHero = heroOrders.isEmpty() ? null : heroOrders.get(0);
-					bufferedAlly = allyOrders.isEmpty() ? null : allyOrders.get(0);
-					bufferedQueuesPresent = true;
-				}
-				guestApplyBufferedAndMaybeRelease();
-				break;
-			}
-			case "checkHash": {
-				if (role != Role.HOST) return;
-				long n = jsonLong(line, "check", -1);
-				String hash = jsonStr(line, "hash");
-				if (n <= 0 || hash == null) return;
-				synchronized (queueLock) {
-					remoteCheckHashes.put(n, hash);
-				}
-				resolveCheck(n);
-				break;
-			}
-			case "checkOk": {
-				if (role != Role.GUEST) return;
-				long n = jsonLong(line, "check", -1);
-				if (n <= 0) return;
-				synchronized (queueLock) {
-					//recorded even if it beat our own park here: the
-					//checkpoint arms already-confirmed in that case
-					lastCheckOk = n;
-					if (hashPendingCheck == n) checkResolved = true;
-				}
-				break;
-			}
-			case "desync": {
-				if (role != Role.GUEST) return;
-				long n = jsonLong(line, "check", -1);
-				if (n <= 0) return;
-				synchronized (queueLock) {
-					lastDesyncCheck = n;
-					if (hashPendingCheck == n) checkResolved = true;
-				}
-				GLog.w("Desync at checkpoint " + n + ": the two games have diverged!");
-				fireListenerDesync(n);
+				postToRender(() -> applyDelta(line));
 				break;
 			}
 			case "allyClass": {
@@ -567,28 +498,33 @@ public class CoopSession {
 		}
 	}
 
-	//the guest's run is the host's run: same hero class, and the seed
-	//is forced in Dungeon.init via onRunInit
-	private static void autoStartGuestRun() {
-		GamesInProgress.selectedClass = pendingHeroClass != null
-				? pendingHeroClass : HeroClass.WARRIOR;
-		Dungeon.hero = null;
-		Dungeon.daily = Dungeon.dailyReplay = false;
-		Dungeon.initSeed();
-		ActionIndicator.clearAction();
-		InterlevelScene.mode = InterlevelScene.Mode.DESCEND;
-		Game.switchScene(InterlevelScene.class);
+	//host only: the single place a guest run is kicked off, called
+	//when the guest joins (if the host is already in a run) and
+	//from the GameScene hook (when the host enters a run, and on
+	//every later floor: the fresh snapshot is what moves the guest
+	//to the new floor). Sends the start handshake once, then a
+	//floor snapshot every time.
+	private static void maybeStartGuestRun() {
+		if (!active || role != Role.HOST || !guestPresent) return;
+		if (Dungeon.hero == null || Dungeon.level == null) return;
+		if (!(ShatteredPixelDungeon.scene() instanceof GameScene)) return;
+		if (!started) {
+			started = true;
+			sendStart();
+			attachLogListener();
+			startDeltaThread();
+		}
+		sendFloorSnapshot();
 	}
 
 	private static void sendStart() {
 		if (net == null || Dungeon.hero == null) return;
-		started = true;
-		netSend("{\"type\":\"start\",\"seed\":" + Dungeon.seed
-				+ ",\"heroClass\":\"" + Dungeon.hero.heroClass.name() + "\"}");
+		netSend("{\"type\":\"start\",\"heroClass\":\""
+				+ Dungeon.hero.heroClass.name() + "\"}");
 	}
 
 	//called from the guest's class-choice window: tells the host which
-	//class player 2 picked, so both clients show the same appearance
+	//class player 2 picked, so the host shows the same appearance
 	public static void sendAllyClass(HeroClass heroClass) {
 		if (!active || role != Role.GUEST || heroClass == null) return;
 		netSend("{\"type\":\"allyClass\",\"class\":\"" + heroClass.name() + "\"}");
@@ -603,7 +539,7 @@ public class CoopSession {
 	}
 
 	//***
-	// Action slots
+	// Action slots (host only: the guest holds no slots)
 	//***
 
 	//one slotted order for a character. Whose character it belongs
@@ -619,110 +555,41 @@ public class CoopSession {
 		}
 	}
 
-	//a click sequenced against a character's in-flight action: at
-	//the first actuation at or after atTime whose in-flight action
-	//still carries serial, the action is replaced by order. Stored
-	//identically on both clients (the host at sequencing time, the
-	//guest on receipt), and evaluated only in-sim, so both clients
-	//switch at the identical step.
-	private static class Redirect {
-		final long serial;
-		final float atTime;
-		final Order order;
-
-		Redirect(long serial, float atTime, Order order) {
-			this.serial = serial;
-			this.atTime = atTime;
-			this.order = order;
-		}
-	}
-
-	//how far past the in-flight character's current time a
-	//redirect takes effect, in time units: enough slack for the
-	//broadcast to reach the guest before the effective actuation,
-	//short enough to feel like the click landed mid-action
-	private static final float REDIRECT_DELAY = 1.5f;
-
 	private static final Object queueLock = new Object();
 
-	//the live slots, identical on both clients: the one action
-	//each character will feed next, or null. They are consumed only
-	//at the characters' in-sim input points, zeroed only by in-sim
-	//interrupts, and replaced only by the host's freeze broadcasts
-	//(applied at freeze points), so both clients always feed from
-	//the same action at the same logical points.
+	//the live slots: the one action each character will feed next,
+	//or null. They are consumed only at the characters' in-sim
+	//input points, zeroed only by in-sim interrupts, and replaced
+	//only by the host's freeze merges, so they change at exactly
+	//the points the simulation itself reaches.
 	private static Order liveHero = null;
 	private static Order liveAlly = null;
 
-	//host only: the players' latest clicks that haven't merged
-	//yet, one per character (a new click replaces the slot). The
-	//host's own inputs land here directly; the guest's arrive as
-	//qadd messages. They merge into the live slots only while
-	//frozen.
+	//the players' latest inputs that haven't merged yet, one per
+	//character (a new input replaces the slot). The host's own
+	//inputs land here directly; the guest's arrive as intent
+	//messages. They merge into the live slots only while frozen.
 	private static Order pendingHero = null;
 	private static Order pendingAlly = null;
-	//the host's tick totals for the pending slots, recomputed on
-	//every mutation and carried to the guest by queueInfo
+	//the tick totals for the pending slots, recomputed on every
+	//mutation for the queue readout
 	private static float hostHeroPendingTicks = 0;
 	private static float hostAllyPendingTicks = 0;
-
-	//guest only: pending tick totals from the host's queueInfo,
-	//and the latest queues broadcast, buffered until a freeze
-	//point (bufferedQueuesPresent distinguishes a buffered
-	//broadcast whose slots are both null from no broadcast at all)
-	private static float guestHeroPendingTicks = 0;
-	private static float guestAllyPendingTicks = 0;
-	private static Order bufferedHero = null;
-	private static Order bufferedAlly = null;
-	private static boolean bufferedQueuesPresent = false;
-
-	//per-character action serials, incremented in-sim at every
-	//feed (both clients feed identically, so these stay in sync),
-	//and the redirects stored against them, one per character
-	private static long heroActionSerial = 0;
-	private static long allyActionSerial = 0;
 
 	//per-character "has an action in flight" flags, mutated ONLY
 	//in-sim at the characters' input points: a feed attempt means
 	//the previous action has completed (busy = false), a
-	//successful feed starts a new one (busy = true). The release
-	//rule reads these instead of the characters' transient action
+	//successful feed starts a new one (busy = true). Input routing
+	//reads these instead of the characters' transient action
 	//fields: those fields are sampled from input/net threads at
-	//wall-clock moments that differ per client, and a character
-	//whose action finished while the thread was blocked on its
-	//partner's park reads as neither busy nor parked, which
-	//deadlocked the release in coop13. The flags flip only when
-	//the character's input point actually runs, which is exactly
-	//the condition the release decision needs, and they hold
-	//identical values on both clients at every logical point.
+	//wall-clock moments, while the flags flip exactly when the
+	//character's input point runs, which is the condition the
+	//routing and release decisions need.
 	private static boolean heroBusy = false;
 	private static boolean allyBusy = false;
-	private static Redirect heroRedirect = null;
-	private static Redirect allyRedirect = null;
 
 	//true while the simulation is halted at a freeze point
 	private static boolean frozen = false;
-
-	//checkpoint confirmation, one per park: both sides
-	//hash the frozen state, the guest sends its hash to the host,
-	//and the host answers checkOk or desync. The watchdog flags a
-	//confirmation that never arrives, so silence can't pass for sync.
-	private static long checkpointCounter = 0;
-	private static long hashPendingCheck = -1;
-	private static String localCheckHash = null;
-	//host only: the guest's checkpoint hashes by checkpoint
-	//number. A small map, not a single slot: the guest can be a
-	//park or two ahead in wall-clock time, and a single slot
-	//would drop the earlier hash before the host's matching park
-	//arrives. Entries are evicted once they fall well behind.
-	private static final java.util.HashMap<Long, String> remoteCheckHashes
-			= new java.util.HashMap<>();
-	private static boolean checkResolved = true;
-	private static boolean desyncWarned = false;
-	//guest only: confirmations that arrived before our own park
-	//armed the checkpoint they belong to
-	private static long lastCheckOk = -1;
-	private static long lastDesyncCheck = -1;
 
 	private static void resetQueueState() {
 		synchronized (queueLock) {
@@ -732,26 +599,9 @@ public class CoopSession {
 			pendingAlly = null;
 			hostHeroPendingTicks = 0;
 			hostAllyPendingTicks = 0;
-			guestHeroPendingTicks = 0;
-			guestAllyPendingTicks = 0;
-			bufferedHero = null;
-			bufferedAlly = null;
-			bufferedQueuesPresent = false;
-			heroActionSerial = 0;
-			allyActionSerial = 0;
 			heroBusy = false;
 			allyBusy = false;
-			heroRedirect = null;
-			allyRedirect = null;
 			frozen = false;
-			checkpointCounter = 0;
-			hashPendingCheck = -1;
-			localCheckHash = null;
-			remoteCheckHashes.clear();
-			checkResolved = true;
-			desyncWarned = false;
-			lastCheckOk = -1;
-			lastDesyncCheck = -1;
 		}
 	}
 
@@ -760,40 +610,38 @@ public class CoopSession {
 	//***
 
 	//total queued time for the local player's character, in ticks:
-	//in-flight action remainder (or a stored redirect's cost,
-	//which is the player's actual intent) + live slot + pending
-	//slot. Exact float time (a hasted step is a third of a tick,
-	//and so on); the UI formats it to two decimals.
+	//in-flight action remainder + live slot + pending slot. Exact
+	//float time (a hasted step is a third of a tick, and so on);
+	//the UI formats it to two decimals. On the guest there is no
+	//local accounting: the numbers arrive in the host's deltas.
 	public static float localTicks() {
-		return totalTicks(role != Role.GUEST);
+		if (role == Role.GUEST) return guestAllyTicks;
+		return totalTicks(true);
 	}
 
 	public static float partnerTicks() {
-		return totalTicks(role == Role.GUEST);
+		if (role == Role.GUEST) return guestHeroTicks;
+		return totalTicks(false);
 	}
 
+	//host only
 	private static float totalTicks(boolean heroSide) {
 		float pending;
 		synchronized (queueLock) {
-			pending = role == Role.HOST
-					? (heroSide ? hostHeroPendingTicks : hostAllyPendingTicks)
-					: (heroSide ? guestHeroPendingTicks : guestAllyPendingTicks);
+			pending = heroSide ? hostHeroPendingTicks : hostAllyPendingTicks;
 		}
 		return simTicks(heroSide) + pending;
 	}
 
 	//whether the clear (X) button has anything to take back for
-	//the local player's character: a pending slot, or a stored
-	//redirect that hasn't landed yet
+	//the local player's character: the host's pending slot, or, on
+	//the guest, an intent the host hasn't visibly acted on yet
 	public static boolean localCanClear() {
+		if (role == Role.GUEST) {
+			return guestIntentSent;
+		}
 		synchronized (queueLock) {
-			if (role == Role.HOST) {
-				return pendingHero != null || heroRedirect != null;
-			}
-			if (role == Role.GUEST) {
-				return guestAllyPendingTicks > 0 || allyRedirect != null;
-			}
-			return false;
+			return pendingHero != null;
 		}
 	}
 
@@ -804,153 +652,108 @@ public class CoopSession {
 	}
 
 	//***
-	// Building actions: every input is sequenced by the host
+	// Building actions: every input is routed by the host
 	//***
 
 	//input from the local player, for their own character (the hero
-	//on the host, player 2's character on the guest). Never applied
-	//directly and never touches a live slot: the host sequences it
-	//(see hostSequenceInput), on receipt for the guest's inputs.
+	//on the host, player 2's character on the guest). On the host
+	//it goes through the host routing below; on the guest it
+	//crosses the network as an intent and the host routes it on
+	//receipt. Neither path ever touches a live slot directly.
 	public static void submitLocalInput(String kind, int cell) {
 		if (!active) return;
 		if (role == Role.HOST) {
-			hostSequenceInput(true, new Order(kind, cell));
+			hostRouteInput(true, new Order(kind, cell));
 		} else if (role == Role.GUEST) {
-			//the guest holds no slots of its own: the host
-			//sequences on receipt and its queueInfo corrects the
-			//guest's display
-			netSend("{\"type\":\"qadd\",\"order\":\""
+			guestIntentSent = true;
+			netSend("{\"type\":\"intent\",\"order\":\""
 					+ encodeOrder(new Order(kind, cell)) + "\"}");
 		}
 	}
 
-	//host only: sequence one click for one character, the single
-	//path both players' inputs take. If the character has an
-	//action in flight, the click is a redirect against that
-	//action: stored here and broadcast, to be applied in-sim at
-	//the first actuation at or after the character's current time
-	//plus REDIRECT_DELAY. Otherwise the click replaces the
-	//character's pending slot (and drops any stale redirect left
-	//over from an earlier action), merging right away if the game
-	//is frozen.
+	//host only: route one input for one character, the single path
+	//both players' inputs take. If the character is busy (an
+	//action in flight, per the busy flags), the input replaces the
+	//in-flight action directly, the phase 2 local way: Hero.handle /
+	//PlayerAlly.handleCell overwrite the current action exactly
+	//as a mid-action click does in local play, and a wait cancels
+	//the hero's action via Hero.interrupt (the ally just queues
+	//its wait instead). The character's slots are cleared too: the
+	//replacement supersedes them. If the character is not busy,
+	//the input replaces its pending slot, merging right away if
+	//the game is frozen.
 	//
-	//Runs on the input and net reader threads: the in-flight check
-	//reads the character's action fields off-thread, as the tick
-	//accounting already does. There is a narrow race if the
-	//in-flight action ends between this read and the sim's next
-	//feed; the serial check at apply time then drops the redirect
-	//identically on both clients, and the freeze checkpoint is
-	//the net for anything else.
-	private static void hostSequenceInput(boolean heroSide, Order o) {
+	//Runs on the input and net reader threads. Hero.handle from
+	//the input thread and the ally's order-field writes from the
+	//net thread follow the same off-thread input pattern local
+	//play and phase 2 already used, and the busy flags are the
+	//only sim state consulted: they flip only in-sim, so the
+	//decision is stable.
+	private static void hostRouteInput(boolean heroSide, Order o) {
 		if (!active || role != Role.HOST) return;
 		Char ch = heroSide ? Dungeon.hero : PlayerAlly.findAlly();
-		boolean inFlight = false;
-		if (ch != null && ch.isAlive()) {
-			inFlight = heroSide
-					? ((Hero) ch).curAction != null
-					: ((PlayerAlly) ch).hasOrders();
+		boolean busy;
+		synchronized (queueLock) {
+			busy = heroSide ? heroBusy : allyBusy;
 		}
-		if (inFlight) {
-			long serial;
-			synchronized (queueLock) {
-				serial = heroSide ? heroActionSerial : allyActionSerial;
+		if (busy && ch != null && ch.isAlive()) {
+			if ("WAIT".equals(o.kind)) {
+				if (heroSide) {
+					((Hero) ch).interrupt();
+				} else {
+					((PlayerAlly) ch).queueWait();
+				}
+			} else if (heroSide) {
+				((Hero) ch).handle(o.cell);
+			} else {
+				((PlayerAlly) ch).handleCell(o.cell);
 			}
-			float at = charTime(ch) + REDIRECT_DELAY;
-			storeRedirect(heroSide, serial, at, o);
-			netSend("{\"type\":\"redirect\",\"char\":\""
-					+ (heroSide ? "hero" : "ally")
-					+ "\",\"serial\":" + serial
-					+ ",\"at\":" + Float.toString(at)
-					+ ",\"order\":\"" + encodeOrder(o) + "\"}");
-			//the redirect changes where the pending slot's chain
-			//starts, so refresh the pending totals too
 			synchronized (queueLock) {
+				if (heroSide) {
+					pendingHero = null;
+					liveHero = null;
+				} else {
+					pendingAlly = null;
+					liveAlly = null;
+				}
 				recomputePendingTicksLocked();
 			}
-			broadcastQueueInfo();
 		} else {
 			synchronized (queueLock) {
 				if (heroSide) {
 					pendingHero = o;
-					heroRedirect = null;
 				} else {
 					pendingAlly = o;
-					allyRedirect = null;
 				}
 				recomputePendingTicksLocked();
 			}
-			broadcastQueueInfo();
-			//if the game is frozen, this click may be the one
-			//that unfreezes it: merge and broadcast right away
+			//if the game is frozen, this input may be the one that
+			//unfreezes it: merge right away
 			hostMergeAndMaybeRelease();
 		}
 	}
 
-	//stores a redirect for a character, replacing any already
-	//stored (a second click mid-action is the player's newer
-	//intent). Called by the host at sequencing time and by the
-	//guest on receipt of the broadcast: the same code path, so
-	//both clients hold the same redirect.
-	private static void storeRedirect(boolean heroSide, long serial, float at, Order o) {
-		synchronized (queueLock) {
-			Redirect r = new Redirect(serial, at, o);
-			if (heroSide) {
-				heroRedirect = r;
-			} else {
-				allyRedirect = r;
-			}
-		}
-	}
-
-	//a character's own clock, read off-thread: Actor.now() is the
-	//time of whoever is acting right now and cooldown() is how
-	//far this character's own time sits ahead of it, so the sum
-	//is the character's scheduled time, the same value its
-	//actuations compare Actor.now() against. (Actor's time field
-	//itself is private; this is the clean public read of it.)
-	private static float charTime(Char ch) {
-		return Actor.now() + ch.cooldown();
-	}
-
 	//the clear (X) button: takes back the local player's pending
-	//slot and any stored redirect for their character. Live slots
-	//and in-flight actions belong to the running simulation and
-	//are never cleared from outside it.
+	//slot. Live slots and in-flight actions belong to the running
+	//simulation and are never cleared from outside it. (On the
+	//guest, a clear after the host already turned the intent into
+	//an in-flight replacement can't take that back either: it only
+	//drops the host's pending slot.)
 	public static void clearLocalQueue() {
 		if (!active) return;
 		if (role == Role.HOST) {
 			synchronized (queueLock) {
 				pendingHero = null;
-				heroRedirect = null;
 				recomputePendingTicksLocked();
 			}
-			broadcastQueueInfo();
 		} else if (role == Role.GUEST) {
-			//drop our stored copy now, so our own readout follows
-			//the click; the host drops its copy (and the pending
-			//slot) on receipt of the qclear
-			synchronized (queueLock) {
-				allyRedirect = null;
-			}
+			guestIntentSent = false;
 			netSend("{\"type\":\"qclear\"}");
 		}
 	}
 
-	//host only: tell the guest both pending tick totals after any
-	//change, so both clients display the same numbers
-	private static void broadcastQueueInfo() {
-		if (!active || role != Role.HOST) return;
-		float hero, ally;
-		synchronized (queueLock) {
-			hero = hostHeroPendingTicks;
-			ally = hostAllyPendingTicks;
-		}
-		netSend("{\"type\":\"queueInfo\",\"heroPending\":\"" + fmt2(hero)
-				+ "\",\"allyPending\":\"" + fmt2(ally) + "\"}");
-	}
-
 	//***
-	// Feeding: the characters' in-sim input points
+	// Feeding: the characters' in-sim input points (host only)
 	//***
 
 	//takes a character's live slot: the slotted action, and the
@@ -975,16 +778,12 @@ public class CoopSession {
 	//wait button. Returns false when the slot is empty (the caller
 	//then parks, freezing time). O(1): a slot take and one vanilla
 	//input call, no I/O, no sleeps.
-	//
-	//Every feed also mints the action's serial: redirects are
-	//sequenced against the in-flight action's serial, and a
-	//redirect left over from an earlier action is dropped here,
-	//at the identical in-sim point on both clients.
 	public static boolean feedHero(Hero hero) {
 		if (!active || hero == null) return false;
 		//reaching this input point means the previous action (if
 		//any) has completed; a successful feed below starts the
-		//next one. These flips are the release rule's busy signal.
+		//next one. These flips are the busy signal routing and the
+		//release rule read.
 		synchronized (queueLock) {
 			heroBusy = false;
 		}
@@ -992,10 +791,6 @@ public class CoopSession {
 		if (o == null) return false;
 		synchronized (queueLock) {
 			heroBusy = true;
-			heroActionSerial++;
-			if (heroRedirect != null && heroRedirect.serial < heroActionSerial) {
-				heroRedirect = null;
-			}
 		}
 		if ("WAIT".equals(o.kind)) {
 			hero.rest(false);
@@ -1009,7 +804,7 @@ public class CoopSession {
 	//consume player 2's slotted action into the ally's order
 	//fields, exactly as a tap would (handleCell/queueWait); the
 	//caller then executes one step of it. False when the slot is
-	//empty. Same O(1) contract and serial minting as feedHero.
+	//empty. Same O(1) contract as feedHero.
 	public static boolean feedAlly(PlayerAlly ally) {
 		if (!active || ally == null) return false;
 		//the hero's busy-signal pattern, at the ally's input point
@@ -1020,10 +815,6 @@ public class CoopSession {
 		if (o == null) return false;
 		synchronized (queueLock) {
 			allyBusy = true;
-			allyActionSerial++;
-			if (allyRedirect != null && allyRedirect.serial < allyActionSerial) {
-				allyRedirect = null;
-			}
 		}
 		if ("WAIT".equals(o.kind)) {
 			ally.queueWait();
@@ -1033,108 +824,34 @@ public class CoopSession {
 	}
 
 	//***
-	// Redirects: replacing an in-flight action, in-sim
-	//***
-
-	//called on the actor thread from Hero.act() whenever an action
-	//is in flight, before it steps: if a redirect is stored for
-	//the in-flight action's serial and its time has come, replace
-	//the action with the redirect's order. A cell order goes
-	//through Hero.handle, which overwrites the current action
-	//exactly as a mid-action click does in local play; a wait
-	//order cancels the action via Hero.interrupt (the game's own
-	//cancel path) and spends the wait via Hero.rest, exactly like
-	//a fed wait. A redirect whose serial no longer matches is
-	//stale (its action already ended) and is dropped. O(1), no
-	//I/O: a lock, two comparisons, at most one vanilla input call.
-	public static void applyRedirectHero(Hero hero) {
-		if (!active || hero == null) return;
-		Redirect r;
-		synchronized (queueLock) {
-			r = heroRedirect;
-			if (r == null) return;
-			if (r.serial != heroActionSerial) {
-				heroRedirect = null;
-				return;
-			}
-			if (Actor.now() < r.atTime) return;
-			heroRedirect = null;
-		}
-		if ("WAIT".equals(r.order.kind)) {
-			hero.interrupt();
-			hero.rest(false);
-		} else {
-			hero.handle(r.order.cell);
-		}
-	}
-
-	//called on the actor thread from PlayerAlly.act() whenever an
-	//order is in flight, before it steps: the ally's counterpart
-	//of applyRedirectHero. handleCell/queueWait overwrite the
-	//ally's order fields, which is how local play already
-	//replaces an in-progress order mid-order.
-	public static void applyRedirectAlly(PlayerAlly ally) {
-		if (!active || ally == null) return;
-		Redirect r;
-		synchronized (queueLock) {
-			r = allyRedirect;
-			if (r == null) return;
-			if (r.serial != allyActionSerial) {
-				allyRedirect = null;
-				return;
-			}
-			if (Actor.now() < r.atTime) return;
-			allyRedirect = null;
-		}
-		if ("WAIT".equals(r.order.kind)) {
-			ally.queueWait();
-		} else {
-			ally.handleCell(r.order.cell);
-		}
-	}
-
-	//***
-	// Freezes and checkpoints
+	// Freezes
 	//***
 
 	//called on the actor thread when a session character parks for
-	//input with an empty slot: the simulation is now frozen at an
-	//identical logical state on both clients. The park runs a
-	//checkpoint; then the host merges its
-	//pending slots and broadcasts the live slots, and the guest
-	//applies any buffered broadcast. Either way, the freeze ends
-	//when the release rule (see computeReleaseLocked) says both
-	//characters have work again.
+	//input with an empty slot: the simulation is now frozen. The
+	//host merges its pending slots into the live slots, and the
+	//freeze ends when the release rule (see computeReleaseLocked)
+	//says both characters have work again. A freeze is also a
+	//settled state, so the host pushes a delta pass right away
+	//rather than waiting for the next cadence tick.
 	public static void onCharacterParked() {
 		if (!active) return;
 		synchronized (queueLock) {
 			frozen = true;
 		}
-		//every park is a checkpoint (see beginCheckpoint): parks
-		//are deterministic simulation events, identical on both
-		//clients, so counting them keeps the checkpoint numbers
-		//aligned. Freeze episodes do not: whether a park starts a
-		//new episode depends on release timing, which is driven by
-		//wall-clock input arrival and drifted the numbering apart
-		//in coop13/14 ("did not confirm sync" for a checkpoint the
-		//partner had numbered differently).
-		beginCheckpoint();
 		if (role == Role.HOST) {
 			hostMergeAndMaybeRelease();
-		} else {
-			guestApplyBufferedAndMaybeRelease();
+			wakeDeltaThread();
 		}
 	}
 
 	//host only, and only while frozen: fold the pending slots into
 	//the live slots as replacements (a pending slot replaces the
 	//live one; no pending slot leaves the live one as it was, so a
-	//character can keep an un-fed action across a freeze),
-	//broadcast the result, and end the freeze if the release rule
-	//passes. Called at the host's own park and whenever an input
-	//is sequenced while frozen.
+	//character can keep an un-fed action across a freeze), and end
+	//the freeze if the release rule passes. Called at the host's
+	//own park and whenever an input is routed while frozen.
 	private static void hostMergeAndMaybeRelease() {
-		String msg;
 		boolean release;
 		synchronized (queueLock) {
 			if (!active || role != Role.HOST || !frozen) return;
@@ -1148,56 +865,30 @@ public class CoopSession {
 			}
 			hostHeroPendingTicks = 0;
 			hostAllyPendingTicks = 0;
-			msg = "{\"type\":\"queues\",\"hero\":" + encodeSlot(liveHero)
-					+ ",\"ally\":" + encodeSlot(liveAlly) + "}";
-			release = computeReleaseLocked();
-			if (release) frozen = false;
-		}
-		netSend(msg);
-		broadcastQueueInfo();
-		if (release) releaseParked();
-	}
-
-	//guest only: apply the buffered queues broadcast, if we are at
-	//a freeze point. End the freeze if the release rule passes.
-	private static void guestApplyBufferedAndMaybeRelease() {
-		boolean release;
-		synchronized (queueLock) {
-			if (!active || role != Role.GUEST || !frozen) return;
-			if (bufferedQueuesPresent) {
-				liveHero = bufferedHero;
-				liveAlly = bufferedAlly;
-				bufferedHero = null;
-				bufferedAlly = null;
-				bufferedQueuesPresent = false;
-			}
 			release = computeReleaseLocked();
 			if (release) frozen = false;
 		}
 		if (release) releaseParked();
 	}
 
-	//the release rule, shared by the host's merge and the guest's
-	//apply: the freeze ends when both characters have work, where
-	//work means a live action waiting or an action in flight (a
-	//character can be busy with a fed action, its slot empty,
-	//while the other parks). A character that is dead or gone
-	//counts as having work: there is nothing to wait for on its
-	//behalf. Caller must hold queueLock.
+	//the release rule: the freeze ends when both characters have
+	//work, where work means a live action waiting or an action in
+	//flight (a character can be busy with a fed action, its slot
+	//empty, while the other parks). A character that is dead or
+	//gone counts as having work: there is nothing to wait for on
+	//its behalf. Caller must hold queueLock.
 	//
 	//"In flight" is the busy flags, NOT the characters' live
 	//action fields. coop13 read Hero.curAction / the ally's order
 	//fields / the parked flags directly, from input and net
-	//threads, at wall-clock moments that differ per client: when
-	//a character's action finished while the actor thread was
-	//blocked on its partner's park, that character read as
-	//neither busy nor parked on one client and still busy on the
-	//other, the two clients decided the same freeze differently,
-	//and the refusing side deadlocked (its release required work
-	//from a character whose input point could not run until the
-	//release it was blocking). The busy flags flip only in-sim,
-	//at the characters' input points, so both clients hold the
-	//same values at every logical point and decide identically.
+	//threads, at wall-clock moments: when a character's action
+	//finished while the actor thread was blocked on its partner's
+	//park, that character read as neither busy nor parked, and the
+	//release was refused for a character whose input point could
+	//not run until the release it was blocking (the coop13
+	//deadlock). The busy flags flip only in-sim, at the
+	//characters' input points, so they always hold the value the
+	//release decision needs.
 	private static boolean computeReleaseLocked() {
 		Hero hero = Dungeon.hero;
 		PlayerAlly ally = PlayerAlly.findAlly();
@@ -1206,12 +897,6 @@ public class CoopSession {
 		boolean allyWork = liveAlly != null || allyBusy
 				|| ally == null || !ally.isAlive();
 		return heroWork && allyWork;
-	}
-
-	//a live slot on the wire: the queues arrays kept their shape,
-	//with 0 elements for an empty slot and 1 for a slotted action
-	private static String encodeSlot(Order o) {
-		return o == null ? "[]" : "[\"" + encodeOrder(o) + "\"]";
 	}
 
 	//releases whichever character is parked: next() is a no-op for
@@ -1228,93 +913,6 @@ public class CoopSession {
 		}
 	}
 
-	//both sides hash the state once per park, and the checkpoint
-	//number is the park count. The probe draw inside the hash
-	//advances the shared generator, so this must happen exactly
-	//once per park per client, here and nowhere else: the parks
-	//are the same events in the same order on both clients, so
-	//the draws (and the numbers) line up.
-	private static void beginCheckpoint() {
-		String hash = CoopState.stateHashHex();
-		final long n;
-		boolean armedResolved;
-		synchronized (queueLock) {
-			n = ++checkpointCounter;
-			hashPendingCheck = n;
-			desyncWarned = false;
-			if (role == Role.HOST) {
-				localCheckHash = hash;
-				checkResolved = false;
-				armedResolved = false;
-			} else {
-				localCheckHash = null;
-				//a confirmation for this checkpoint may have beaten
-				//our own park here (the host can resolve as soon as
-				//it has both hashes, and its park can precede ours)
-				armedResolved = lastCheckOk == n || lastDesyncCheck == n;
-				checkResolved = armedResolved;
-			}
-			remoteCheckHashes.keySet().removeIf(k -> k < n - 8);
-		}
-		if (role == Role.GUEST) {
-			netSend("{\"type\":\"checkHash\",\"check\":" + n
-					+ ",\"hash\":\"" + hash + "\"}");
-			if (!armedResolved) startCheckWatchdog(n);
-		} else {
-			boolean resolveNow;
-			synchronized (queueLock) {
-				resolveNow = remoteCheckHashes.containsKey(n);
-			}
-			if (resolveNow) {
-				resolveCheck(n);
-			} else {
-				startCheckWatchdog(n);
-			}
-		}
-	}
-
-	//host only: once both sides' hashes for a checkpoint are in,
-	//compare them and tell the guest the verdict
-	private static void resolveCheck(long n) {
-		String local, remote;
-		boolean equal;
-		synchronized (queueLock) {
-			if (checkResolved || hashPendingCheck != n) return;
-			local = localCheckHash;
-			remote = remoteCheckHashes.get(n);
-			if (local == null || remote == null) return;
-			equal = local.equals(remote);
-			checkResolved = true;
-			if (!equal) desyncWarned = true;
-		}
-		if (equal) {
-			netSend("{\"type\":\"checkOk\",\"check\":" + n + "}");
-		} else {
-			GLog.w("Desync at checkpoint " + n + ": the two games have diverged!");
-			netSend("{\"type\":\"desync\",\"check\":" + n + "}");
-			fireListenerDesync(n);
-		}
-	}
-
-	//if the partner's half of a checkpoint doesn't arrive in time,
-	//say so: silence here would look exactly like sync. The wait
-	//is generous on purpose: pairing is by park count, and the
-	//partner's matching park can legitimately lag well behind
-	//this one (a long action on their side, a player thinking),
-	//so the warning is only for a confirmation that never comes
-	private static void startCheckWatchdog(final long n) {
-		Thread t = new Thread(() -> {
-			sleep(45_000);
-			synchronized (queueLock) {
-				if (!active || checkResolved || hashPendingCheck != n) return;
-				checkResolved = true; //warn only once per checkpoint
-			}
-			GLog.w("Partner did not confirm sync for checkpoint " + n + ".");
-		}, "CoopCheckWatchdog");
-		t.setDaemon(true);
-		t.start();
-	}
-
 	//***
 	// Interrupts
 	//***
@@ -1323,79 +921,54 @@ public class CoopSession {
 	//Hero.checkVisibleMobs, Char.hit, PlayerAlly.interruptMove and
 	//PlayerAlly.act's new-enemy branch) when an interrupt cancels
 	//either character's action: damage, an attack attempt, a newly
-	//seen enemy. Both clients' simulations fire this at the same
-	//logical point, so both zero their slots identically with no
-	//network message involved: the live slots and stored redirects
-	//here, and on the host the pending slots too (the guest's
-	//pending is just qadds in flight; one landing after the host's
-	//zero is a new click in a changed world, and the freeze
-	//checkpoint will catch anything it corrupts). The interrupted
-	//character's own action is already cancelled by the game's
-	//mechanics; the other character finishes its current action,
-	//then parks at its empty slot.
-	//Runs on the actor thread: keep it brief and synchronized.
+	//seen enemy. Zeroes both characters' live and pending slots.
+	//The interrupted character's own action is already cancelled by
+	//the game's mechanics; the other character finishes its current
+	//action, then parks at its empty slot. Host-side only in
+	//effect: the guest's actors never act, so its funnels never
+	//fire, and the readout change reaches it in the next delta's
+	//queue status. Runs on the actor thread: keep it brief and
+	//synchronized.
 	public static void noteInterrupt() {
 		if (!active) return;
 		boolean cleared;
 		synchronized (queueLock) {
 			cleared = liveHero != null || liveAlly != null
-					|| heroRedirect != null || allyRedirect != null;
+					|| pendingHero != null || pendingAlly != null;
 			liveHero = null;
 			liveAlly = null;
-			heroRedirect = null;
-			allyRedirect = null;
-			if (role == Role.HOST) {
-				cleared = cleared || pendingHero != null || pendingAlly != null;
-				pendingHero = null;
-				pendingAlly = null;
-				hostHeroPendingTicks = 0;
-				hostAllyPendingTicks = 0;
-			} else {
-				//a queues broadcast sent before the interrupt must
-				//not resurrect what was just zeroed when applied
-				bufferedHero = null;
-				bufferedAlly = null;
-				bufferedQueuesPresent = false;
-			}
+			pendingHero = null;
+			pendingAlly = null;
+			hostHeroPendingTicks = 0;
+			hostAllyPendingTicks = 0;
 		}
 		if (cleared) {
 			GLog.w("Interrupted: both queues cleared.");
-			if (role == Role.HOST) broadcastQueueInfo();
 		}
 	}
 
 	//***
-	// Tick accounting, for the queue readout
+	// Tick accounting, for the queue readout (host only)
 	//***
 
 	//in-flight action remainder + live slot cost for one character,
-	//computed from the current simulation state. Both clients hold
-	//identical state and run this same code, so both readouts agree,
-	//up to the in-flight estimates noted inline. If a redirect is
-	//stored against the in-flight action, its order is priced
-	//instead of the in-flight remainder: it is the player's actual
-	//intent, and both clients know it (the host from sequencing,
-	//the guest from the broadcast, one hop later).
+	//computed from the current simulation state. The in-flight part
+	//is an estimate (see the flat one-tick branch inline); the slot
+	//costs are exact path costs.
 	private static float simTicks(boolean heroSide) {
 		if (Dungeon.level == null) return 0;
 		Order live;
-		Redirect redirect;
-		long serial;
 		synchronized (queueLock) {
 			live = heroSide ? liveHero : liveAlly;
-			redirect = heroSide ? heroRedirect : allyRedirect;
-			serial = heroSide ? heroActionSerial : allyActionSerial;
 		}
 		Char ch;
 		int from;
 		float total = 0;
-		boolean inFlight;
 		if (heroSide) {
 			Hero hero = Dungeon.hero;
 			if (hero == null || !hero.isAlive()) return 0;
 			ch = hero;
 			from = hero.pos;
-			inFlight = hero.curAction != null;
 			if (hero.curAction instanceof HeroAction.Move) {
 				int dst = ((HeroAction.Move) hero.curAction).dst;
 				total += cellCost(hero, from, dst);
@@ -1418,7 +991,6 @@ public class CoopSession {
 			if (ally == null || !ally.isAlive()) return 0;
 			ch = ally;
 			from = ally.pos;
-			inFlight = ally.hasOrders();
 			if (ally.waitIsQueued()) {
 				total += Actor.TICK;
 			} else {
@@ -1427,19 +999,6 @@ public class CoopSession {
 					total += cellCost(ally, from, target);
 					from = target;
 				}
-			}
-		}
-		if (redirect != null && inFlight && redirect.serial == serial) {
-			//the in-flight action is about to be replaced: price
-			//the redirect's order from where the character stands
-			//now, not the remainder it is abandoning
-			total = 0;
-			from = ch.pos;
-			if ("WAIT".equals(redirect.order.kind)) {
-				total += Actor.TICK;
-			} else {
-				total += cellCost(ch, from, redirect.order.cell);
-				from = redirect.order.cell;
 			}
 		}
 		if (live != null) {
@@ -1479,16 +1038,12 @@ public class CoopSession {
 	}
 
 	//where a character's already-committed chain ends: its
-	//in-flight destination (or a current redirect's destination,
-	//which is set to replace the in-flight action), then the live
-	//slot's destination. Mirrors simTicks' chaining, without the
-	//costs.
+	//in-flight destination, then the live slot's destination.
+	//Mirrors simTicks' chaining, without the costs.
 	private static int chainEndCell(boolean heroSide, Char ch) {
 		int from = ch.pos;
-		boolean inFlight;
 		if (heroSide) {
 			Hero hero = (Hero) ch;
-			inFlight = hero.curAction != null;
 			if (hero.curAction instanceof HeroAction.Move) {
 				from = ((HeroAction.Move) hero.curAction).dst;
 			} else if (hero.curAction instanceof HeroAction.Attack) {
@@ -1497,18 +1052,11 @@ public class CoopSession {
 			}
 		} else {
 			PlayerAlly ally = (PlayerAlly) ch;
-			inFlight = ally.hasOrders();
 			int target = ally.inFlightTargetCell();
 			if (target >= 0) from = target;
 		}
 		Order live;
 		synchronized (queueLock) {
-			Redirect redirect = heroSide ? heroRedirect : allyRedirect;
-			long serial = heroSide ? heroActionSerial : allyActionSerial;
-			if (redirect != null && inFlight && redirect.serial == serial
-					&& !"WAIT".equals(redirect.order.kind)) {
-				from = redirect.order.cell;
-			}
 			live = heroSide ? liveHero : liveAlly;
 		}
 		if (live != null && !"WAIT".equals(live.kind)) {
@@ -1631,9 +1179,808 @@ public class CoopSession {
 
 	//tick totals travel and display at two decimals, exactly (no
 	//rounding up to whole ticks): four hasted steps at a third of
-	//a tick each are "1.33" on both clients.
+	//a tick each are "1.33".
 	private static String fmt2(float v) {
 		return String.format(Locale.US, "%.2f", v);
+	}
+
+	//***
+	// Floor snapshots and delta streaming (host)
+	//***
+
+	//the whole current floor as one base64 string: everything the
+	//guest needs to rebuild the floor as a display. Mirrors the
+	//minimal set Dungeon.saveGame assembles (seed/depth/branch/
+	//gold, the hero via Hero.storeInBundle, the level via
+	//Level.storeInBundle), serialized with Bundle.write — the
+	//same format the save files use, read back with Bundle.read.
+	private static String snapshotFloor() {
+		try {
+			Bundle bundle = new Bundle();
+			bundle.put("seed", Dungeon.seed);
+			bundle.put("depth", Dungeon.depth);
+			bundle.put("branch", Dungeon.branch);
+			bundle.put("gold", Dungeon.gold);
+			bundle.put("hero", Dungeon.hero);
+			bundle.put("level", Dungeon.level);
+			Actor.storeNextID(bundle);
+			ByteArrayOutputStream out = new ByteArrayOutputStream();
+			Bundle.write(bundle, out);
+			return Base64.getEncoder().encodeToString(out.toByteArray());
+		} catch (Exception e) {
+			//a snapshot is built off the actor thread and can race
+			//the simulation's mutation; a failed one is skipped and
+			//the caller retries (snapshots are idempotent)
+			return null;
+		}
+	}
+
+	private static void sendFloorSnapshot() {
+		if (role != Role.HOST || Dungeon.hero == null || Dungeon.level == null) return;
+		String data = snapshotFloor();
+		if (data == null) return;
+		netSend("{\"type\":\"floor\",\"data\":\"" + data + "\"}");
+		//the snapshot carries the full state, so the delta shadow
+		//restarts from here
+		resetShadowToCurrent();
+	}
+
+	//what the host last sent of one entity, for diffing
+	private static class EntShadow {
+		String cls;
+		int pos, hp, ht;
+	}
+
+	private static final Object deltaLock = new Object();
+	private static final HashMap<Integer, EntShadow> shadowEnts = new HashMap<>();
+	private static final HashMap<Integer, String> shadowHeaps = new HashMap<>();
+	private static final HashMap<Integer, String> shadowBuffs = new HashMap<>();
+	private static int[] shadowMap = null;
+	private static String shadowHeroSig = null;
+	private static String shadowQHero = null;
+	private static String shadowQAlly = null;
+	private static int shadowDepth = -1;
+	private static int shadowBranch = -1;
+
+	private static volatile boolean deltaRunning = false;
+	private static Thread deltaThread = null;
+	private static final Object deltaWake = new Object();
+
+	private static void startDeltaThread() {
+		if (deltaThread != null) return;
+		deltaRunning = true;
+		deltaThread = new Thread(CoopSession::deltaLoop, "CoopDelta");
+		deltaThread.setDaemon(true);
+		deltaThread.start();
+	}
+
+	private static void stopDeltaThread() {
+		deltaRunning = false;
+		synchronized (deltaWake) {
+			deltaWake.notifyAll();
+		}
+		deltaThread = null;
+	}
+
+	//asks the delta thread for an immediate pass (a freeze began)
+	private static void wakeDeltaThread() {
+		synchronized (deltaWake) {
+			deltaWake.notifyAll();
+		}
+	}
+
+	private static void deltaLoop() {
+		while (deltaRunning) {
+			synchronized (deltaWake) {
+				try {
+					deltaWake.wait(150);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					return;
+				}
+			}
+			if (!deltaRunning) return;
+			try {
+				deltaPass();
+			} catch (Exception ignored) {
+				//off-thread reads race the simulation; a failed pass
+				//is skipped and the next one self-heals
+			}
+		}
+	}
+
+	//hero + every mob (player 2's character is one of the mobs),
+	//defensively copied: the sim mutates level.mobs on the actor
+	//thread while this runs elsewhere
+	private static ArrayList<Char> currentChars() {
+		ArrayList<Char> chars = new ArrayList<>();
+		if (Dungeon.hero != null) chars.add(Dungeon.hero);
+		if (Dungeon.level != null) {
+			try {
+				chars.addAll(Dungeon.level.mobs);
+			} catch (Exception ignored) {
+				//concurrent mutation mid-copy: work with what we
+				//have; the next pass self-heals
+			}
+		}
+		return chars;
+	}
+
+	private static String heapSignature(Heap h) {
+		Item top = h.peek();
+		return h.type.name() + "|" + (top == null ? "" : top.getClass().getName())
+				+ "|" + (top == null ? 0 : top.quantity());
+	}
+
+	//a character's buff class names, sorted and joined: the buff
+	//signature the delta stream diffs on
+	private static String buffNamesJoined(Char ch) {
+		ArrayList<String> names = new ArrayList<>();
+		for (Buff b : ch.buffs()) {
+			names.add(b.getClass().getSimpleName());
+		}
+		Collections.sort(names);
+		return String.join(",", names);
+	}
+
+	//the hero HUD state as one signature string; when it changes,
+	//the delta carries the full state (see buildHeroState)
+	private static String heroStateSignature() {
+		Hero hero = Dungeon.hero;
+		if (hero == null) return null;
+		StringBuilder sb = new StringBuilder();
+		sb.append(hero.HP).append('|').append(hero.HT).append('|')
+				.append(hero.exp).append('|').append(hero.lvl).append('|')
+				.append(Dungeon.gold);
+		for (Item item : hero.belongings.backpack.items) {
+			sb.append('|').append(item.getClass().getName())
+					.append(',').append(item.quantity())
+					.append(',').append(item.level());
+		}
+		return sb.toString();
+	}
+
+	//[hp, ht, exp, lvl, gold, [backpack classes], [quantities],
+	//[levels]] — the guest rebuilds display items from the class
+	//names; charges and other per-instance state are not carried
+	private static String buildHeroState() {
+		Hero hero = Dungeon.hero;
+		StringBuilder sb = new StringBuilder();
+		sb.append('[').append(hero.HP).append(',').append(hero.HT).append(',')
+				.append(hero.exp).append(',').append(hero.lvl).append(',')
+				.append(Dungeon.gold).append(",[");
+		String sep = "";
+		for (Item item : hero.belongings.backpack.items) {
+			sb.append(sep).append('"').append(item.getClass().getName()).append('"');
+			sep = ",";
+		}
+		sb.append("],[");
+		sep = "";
+		for (Item item : hero.belongings.backpack.items) {
+			sb.append(sep).append(item.quantity());
+			sep = ",";
+		}
+		sb.append("],[");
+		sep = "";
+		for (Item item : hero.belongings.backpack.items) {
+			sb.append(sep).append(item.level());
+			sep = ",";
+		}
+		sb.append("]]");
+		return sb.toString();
+	}
+
+	//rebuilds the delta shadow from the live state, so the next
+	//pass only reports what changes from here
+	private static void resetShadowToCurrent() {
+		synchronized (deltaLock) {
+			shadowEnts.clear();
+			shadowHeaps.clear();
+			shadowBuffs.clear();
+			shadowMap = null;
+			shadowHeroSig = null;
+			shadowQHero = null;
+			shadowQAlly = null;
+			shadowDepth = -1;
+			shadowBranch = -1;
+			if (Dungeon.level == null || Dungeon.hero == null) return;
+			shadowDepth = Dungeon.depth;
+			shadowBranch = Dungeon.branch;
+			shadowMap = Dungeon.level.map.clone();
+			for (Char ch : currentChars()) {
+				EntShadow s = new EntShadow();
+				s.cls = ch.getClass().getName();
+				s.pos = ch.pos;
+				s.hp = ch.HP;
+				s.ht = ch.HT;
+				shadowEnts.put(ch.id(), s);
+				shadowBuffs.put(ch.id(), buffNamesJoined(ch));
+			}
+			for (int pos : Dungeon.level.heaps.keyArray()) {
+				Heap h = Dungeon.level.heaps.get(pos);
+				if (h != null) shadowHeaps.put(pos, heapSignature(h));
+			}
+			shadowHeroSig = heroStateSignature();
+		}
+	}
+
+	//one delta pass: diff the live state against the shadow of
+	//what was last sent, and send ONE message with only the
+	//changed entries (nothing at all when nothing changed). All
+	//reads are off the actor thread, the same pattern the queue
+	//readout already uses; the shadow is the only state kept, and
+	//it is guarded by deltaLock.
+	private static void deltaPass() {
+		if (!active || role != Role.HOST || !started) return;
+		if (Dungeon.level == null || Dungeon.hero == null) return;
+
+		//a floor transition (or a map-size change, or too many
+		//terrain changes for one message) means the guest's whole
+		//display is stale: send a fresh snapshot instead of deltas
+		//against the old floor
+		boolean needSnapshot;
+		String cells = null;
+		synchronized (deltaLock) {
+			needSnapshot = shadowMap == null
+					|| shadowDepth != Dungeon.depth
+					|| shadowBranch != Dungeon.branch
+					|| shadowMap.length != Dungeon.level.map.length;
+			if (!needSnapshot) {
+				int diffs = 0;
+				for (int i = 0; i < shadowMap.length; i++) {
+					if (shadowMap[i] != Dungeon.level.map[i]) diffs++;
+				}
+				if (diffs > 512) {
+					needSnapshot = true;
+				} else if (diffs > 0) {
+					StringBuilder sb = new StringBuilder();
+					for (int i = 0; i < shadowMap.length; i++) {
+						if (shadowMap[i] != Dungeon.level.map[i]) {
+							if (sb.length() > 0) sb.append(',');
+							sb.append(i).append(',').append(Dungeon.level.map[i]);
+							shadowMap[i] = Dungeon.level.map[i];
+						}
+					}
+					cells = sb.toString();
+				}
+			}
+		}
+		if (needSnapshot) {
+			sendFloorSnapshot();
+			return;
+		}
+
+		StringBuilder spawn = new StringBuilder();
+		StringBuilder move = new StringBuilder();
+		StringBuilder hp = new StringBuilder();
+		StringBuilder die = new StringBuilder();
+		StringBuilder heap = new StringBuilder();
+		StringBuilder heapDel = new StringBuilder();
+		StringBuilder buffs = new StringBuilder();
+		String heroState = null;
+		String qHero = fmt2(totalTicks(true));
+		String qAlly = fmt2(totalTicks(false));
+		boolean qChanged;
+		synchronized (deltaLock) {
+			HashMap<Integer, EntShadow> seen = new HashMap<>();
+			for (Char ch : currentChars()) {
+				int id = ch.id();
+				EntShadow cur = new EntShadow();
+				cur.cls = ch.getClass().getName();
+				cur.pos = ch.pos;
+				cur.hp = ch.HP;
+				cur.ht = ch.HT;
+				seen.put(id, cur);
+				EntShadow old = shadowEnts.get(id);
+				if (old == null) {
+					appendSep(spawn);
+					spawn.append('[').append(id).append(",\"").append(cur.cls)
+							.append("\",").append(cur.pos).append(',')
+							.append(cur.hp).append(',').append(cur.ht).append(']');
+				} else {
+					if (old.pos != cur.pos) {
+						appendSep(move);
+						move.append('[').append(id).append(',').append(cur.pos).append(']');
+					}
+					if (old.hp != cur.hp || old.ht != cur.ht) {
+						appendSep(hp);
+						hp.append('[').append(id).append(',').append(cur.hp)
+								.append(',').append(cur.ht).append(']');
+					}
+				}
+				String buffSig = buffNamesJoined(ch);
+				if (!buffSig.equals(shadowBuffs.get(id))) {
+					shadowBuffs.put(id, buffSig);
+					appendSep(buffs);
+					buffs.append('[').append(id).append(",[");
+					String sep = "";
+					if (!buffSig.isEmpty()) {
+						for (String name : buffSig.split(",")) {
+							buffs.append(sep).append('"').append(name).append('"');
+							sep = ",";
+						}
+					}
+					buffs.append("]]");
+				}
+			}
+			for (Integer id : shadowEnts.keySet()) {
+				if (!seen.containsKey(id)) {
+					appendSep(die);
+					die.append(id);
+					shadowBuffs.remove(id);
+				}
+			}
+			shadowEnts.clear();
+			shadowEnts.putAll(seen);
+
+			HashMap<Integer, String> seenHeaps = new HashMap<>();
+			for (int pos : Dungeon.level.heaps.keyArray()) {
+				Heap h = Dungeon.level.heaps.get(pos);
+				if (h == null) continue;
+				String sig = heapSignature(h);
+				seenHeaps.put(pos, sig);
+				if (!sig.equals(shadowHeaps.get(pos))) {
+					Item top = h.peek();
+					appendSep(heap);
+					heap.append('[').append(pos).append(",\"").append(h.type.name())
+							.append("\",\"")
+							.append(top == null ? "" : top.getClass().getName())
+							.append("\",").append(top == null ? 0 : top.quantity())
+							.append(']');
+				}
+			}
+			for (Integer pos : shadowHeaps.keySet()) {
+				if (!seenHeaps.containsKey(pos)) {
+					appendSep(heapDel);
+					heapDel.append(pos);
+				}
+			}
+			shadowHeaps.clear();
+			shadowHeaps.putAll(seenHeaps);
+
+			String sig = heroStateSignature();
+			if (sig != null && !sig.equals(shadowHeroSig)) {
+				shadowHeroSig = sig;
+				heroState = buildHeroState();
+			}
+			qChanged = !qHero.equals(shadowQHero) || !qAlly.equals(shadowQAlly);
+			if (qChanged) {
+				shadowQHero = qHero;
+				shadowQAlly = qAlly;
+			}
+		}
+
+		ArrayList<String> logs = new ArrayList<>();
+		synchronized (logQueue) {
+			while (!logQueue.isEmpty() && logs.size() < 50) {
+				logs.add(logQueue.poll());
+			}
+		}
+
+		if (spawn.length() == 0 && move.length() == 0 && hp.length() == 0
+				&& die.length() == 0 && heap.length() == 0 && heapDel.length() == 0
+				&& cells == null && heroState == null && buffs.length() == 0
+				&& logs.isEmpty() && !qChanged) {
+			return;
+		}
+		StringBuilder msg = new StringBuilder("{\"type\":\"delta\"");
+		if (spawn.length() > 0) msg.append(",\"spawn\":[").append(spawn).append(']');
+		if (move.length() > 0) msg.append(",\"move\":[").append(move).append(']');
+		if (hp.length() > 0) msg.append(",\"hp\":[").append(hp).append(']');
+		if (die.length() > 0) msg.append(",\"die\":[").append(die).append(']');
+		if (heap.length() > 0) msg.append(",\"heap\":[").append(heap).append(']');
+		if (heapDel.length() > 0) msg.append(",\"heapDel\":[").append(heapDel).append(']');
+		if (cells != null) msg.append(",\"cells\":[").append(cells).append(']');
+		if (heroState != null) msg.append(",\"heroState\":").append(heroState);
+		if (buffs.length() > 0) msg.append(",\"buffs\":[").append(buffs).append(']');
+		if (!logs.isEmpty()) {
+			msg.append(",\"log\":[");
+			String sep = "";
+			for (String logLine : logs) {
+				msg.append(sep).append('"').append(escJson(logLine)).append('"');
+				sep = ",";
+			}
+			msg.append(']');
+		}
+		if (qChanged) {
+			msg.append(",\"q\":[\"").append(qHero).append("\",\"").append(qAlly).append("\"]");
+		}
+		msg.append('}');
+		netSend(msg.toString());
+	}
+
+	private static void appendSep(StringBuilder sb) {
+		if (sb.length() > 0) sb.append(',');
+	}
+
+	//***
+	// Log forwarding (host)
+	//***
+
+	//GLog keeps no pollable history: it dispatches each line
+	//through GLog.update (with its ** / ++ / -- / @@ prefix already
+	//baked in). The host listens while a guest run is live and
+	//queues the lines here; the delta thread drains the queue into
+	//delta messages. The listener itself does no I/O: GLog writes
+	//happen on the actor and render threads.
+	private static final ArrayDeque<String> logQueue = new ArrayDeque<>();
+
+	private static final Signal.Listener<String> logListener = new Signal.Listener<String>() {
+		@Override
+		public boolean onSignal(String text) {
+			if (text != null && !text.equals(GLog.NEW_LINE)) {
+				synchronized (logQueue) {
+					logQueue.add(text);
+					while (logQueue.size() > 200) logQueue.poll();
+				}
+			}
+			return true;
+		}
+	};
+
+	private static void attachLogListener() {
+		GLog.update.add(logListener);
+	}
+
+	private static void detachLogListener() {
+		GLog.update.remove(logListener);
+	}
+
+	private static void resetSyncState() {
+		synchronized (deltaLock) {
+			shadowEnts.clear();
+			shadowHeaps.clear();
+			shadowBuffs.clear();
+			shadowMap = null;
+			shadowHeroSig = null;
+			shadowQHero = null;
+			shadowQAlly = null;
+			shadowDepth = -1;
+			shadowBranch = -1;
+		}
+		synchronized (puppetChars) {
+			puppetChars.clear();
+			puppetBuffs.clear();
+		}
+		synchronized (logQueue) {
+			logQueue.clear();
+		}
+		guestHeroTicks = 0;
+		guestAllyTicks = 0;
+		guestIntentSent = false;
+		guestFloorRequested = false;
+	}
+
+	//***
+	// Puppet display (guest)
+	//***
+
+	//the guest's display characters by host actor id: the hero,
+	//player 2's character, and every mob. Snapshot-restored mobs
+	//carry the host's ids in their bundles, so they key the same
+	//way; delta-spawned mobs are registered here under the id from
+	//the spawn entry (they are never added to the guest's Actor
+	//system — puppetMode gates it off, and Actor ids are private
+	//with no setter). Accessed on the render thread (floor/delta
+	//application); the map synchronizes its own access.
+	private static final HashMap<Integer, Char> puppetChars = new HashMap<>();
+	//buff names per character id, stored from deltas; not rendered
+	//in v1 (the data path exists, the icons don't)
+	private static final HashMap<Integer, ArrayList<String>> puppetBuffs = new HashMap<>();
+
+	//the queue readout numbers from the host's deltas, and whether
+	//an intent is outstanding (drives the guest's clear button)
+	private static volatile float guestHeroTicks = 0;
+	private static volatile float guestAllyTicks = 0;
+	private static volatile boolean guestIntentSent = false;
+	private static boolean guestFloorRequested = false;
+
+	private static Char findPuppet(int id) {
+		if (id < 0) return null;
+		synchronized (puppetChars) {
+			return puppetChars.get(id);
+		}
+	}
+
+	//guest only, render thread: rebuild the whole display from a
+	//host floor snapshot. The restore mirrors Dungeon.loadGame /
+	//loadLevel: Actor.clear, the actor id counter from the bundle,
+	//the hero and level straight out of their bundles (Bundle.get
+	//runs restoreFromBundle), PathFinder sized as switchLevel
+	//sizes it, Actor.init to register the restored actors (they
+	//never act: puppetMode gates Actor.process). The scene is
+	//always rebuilt fresh via switchScene — scene recreation on a
+	//floor change is what InterlevelScene does anyway, and it
+	//makes a mid-game resync land cleanly too.
+	private static void applyFloor(String data) {
+		if (role != Role.GUEST) return;
+		Bundle bundle;
+		try {
+			bundle = Bundle.read(new ByteArrayInputStream(
+					Base64.getDecoder().decode(data)));
+		} catch (Exception e) {
+			return;
+		}
+		if (bundle == null) return;
+		Actor.clear();
+		Actor.restoreNextID(bundle);
+		Dungeon.seed = bundle.getLong("seed");
+		Dungeon.depth = bundle.getInt("depth");
+		Dungeon.branch = bundle.getInt("branch");
+		Dungeon.gold = bundle.getInt("gold");
+		Dungeon.hero = (Hero) bundle.get("hero");
+		Dungeon.level = (Level) bundle.get("level");
+		if (Dungeon.hero == null || Dungeon.level == null) return;
+		PathFinder.setMapSize(Dungeon.level.width(), Dungeon.level.height());
+		Actor.init();
+		puppetMode = true;
+		guestFloorRequested = false;
+		guestIntentSent = false;
+		synchronized (puppetChars) {
+			puppetChars.clear();
+			puppetBuffs.clear();
+			puppetChars.put(Dungeon.hero.id(), Dungeon.hero);
+			for (Mob m : Dungeon.level.mobs) {
+				puppetChars.put(m.id(), m);
+			}
+		}
+		//fog and camera are set up by the GameScene hook, which
+		//controls player 2's character on the guest
+		Game.switchScene(GameScene.class);
+	}
+
+	//guest only, render thread: apply one host delta to the puppet
+	//display. Everything here is cosmetic by construction: the
+	//host runs the only simulation, so a missed or stale entry is
+	//overwritten by the next pass or the next floor snapshot.
+	private static void applyDelta(String line) {
+		if (role != Role.GUEST || !puppetMode) return;
+		if (Dungeon.level == null || Dungeon.hero == null) {
+			//a delta with no floor under it: ask for a snapshot
+			if (!guestFloorRequested) {
+				guestFloorRequested = true;
+				netSend("{\"type\":\"needFloor\"}");
+			}
+			return;
+		}
+		PlayerAlly ally = PlayerAlly.findAlly();
+		boolean allyMoved = false;
+		String body;
+
+		body = arrayBody(line, "spawn");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 5) continue;
+				int id = leafInt(f.get(0), -1);
+				if (id < 0 || findPuppet(id) != null) continue;
+				//mobs instantiate by class name via reflection, the
+				//same pattern bundle restore uses
+				Class<?> cls = Reflection.forName(leafStr(f.get(1)));
+				if (cls == null || !Mob.class.isAssignableFrom(cls)) continue;
+				Mob mob = (Mob) Reflection.newInstance(cls);
+				if (mob == null) continue;
+				mob.pos = leafInt(f.get(2), 0);
+				mob.HP = leafInt(f.get(3), 1);
+				mob.HT = leafInt(f.get(4), mob.HP);
+				Dungeon.level.mobs.add(mob);
+				synchronized (puppetChars) {
+					puppetChars.put(id, mob);
+				}
+				if (ShatteredPixelDungeon.scene() instanceof GameScene) {
+					GameScene.addSprite(mob);
+				}
+			}
+		}
+
+		body = arrayBody(line, "move");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 2) continue;
+				Char ch = findPuppet(leafInt(f.get(0), -1));
+				int to = leafInt(f.get(1), -1);
+				if (ch == null || to < 0 || to == ch.pos) continue;
+				int from = ch.pos;
+				ch.pos = to;
+				//the manual version of Char.moveSprite's tween
+				if (ch.sprite != null) {
+					if (ch.sprite.isVisible() && ch.sprite.parent != null
+							&& (Dungeon.level.heroFOV[from] || Dungeon.level.heroFOV[to])) {
+						ch.sprite.move(from, to);
+					} else {
+						ch.sprite.turnTo(from, to);
+						ch.sprite.place(to);
+					}
+				}
+				if (ch == ally) allyMoved = true;
+			}
+		}
+
+		body = arrayBody(line, "hp");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 3) continue;
+				Char ch = findPuppet(leafInt(f.get(0), -1));
+				if (ch == null) continue;
+				ch.HP = leafInt(f.get(1), ch.HP);
+				ch.HT = leafInt(f.get(2), ch.HT);
+			}
+		}
+
+		body = arrayBody(line, "die");
+		if (body != null) {
+			for (String el : splitTopLevel(body)) {
+				int id = leafInt(el, -1);
+				Char ch = findPuppet(id);
+				if (ch == null) continue;
+				if (ch == Dungeon.hero) {
+					//the run is ending on the host; the guest's
+					//session end flow takes it from here
+					ch.HP = 0;
+					continue;
+				}
+				if (ch instanceof Mob) {
+					Dungeon.level.mobs.remove((Mob) ch);
+				}
+				synchronized (puppetChars) {
+					puppetChars.remove(id);
+					puppetBuffs.remove(id);
+				}
+				//the engine's own death visual; it erases the
+				//sprite when the animation ends
+				if (ch.sprite != null) {
+					ch.sprite.die();
+				}
+			}
+		}
+
+		body = arrayBody(line, "heap");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 4) continue;
+				int pos = leafInt(f.get(0), -1);
+				if (pos < 0) continue;
+				Heap heap = Dungeon.level.heaps.get(pos);
+				boolean isNew = heap == null;
+				if (isNew) {
+					heap = new Heap();
+					heap.pos = pos;
+					try {
+						heap.type = Heap.Type.valueOf(leafStr(f.get(1)));
+					} catch (Exception e) {
+						heap.type = Heap.Type.HEAP;
+					}
+					Dungeon.level.heaps.put(pos, heap);
+				}
+				//the display shows the top item only: rebuild it
+				//from the class name, like the mob spawns above
+				heap.items.clear();
+				String itemClass = leafStr(f.get(2));
+				int qty = leafInt(f.get(3), 0);
+				if (!itemClass.isEmpty() && qty > 0) {
+					Class<?> cls = Reflection.forName(itemClass);
+					if (cls != null && Item.class.isAssignableFrom(cls)) {
+						Item item = (Item) Reflection.newInstance(cls);
+						if (item != null) {
+							item.quantity(qty);
+							heap.items.add(item);
+						}
+					}
+				}
+				if (isNew) {
+					GameScene.add(heap);
+				} else if (heap.sprite != null) {
+					heap.sprite.view(heap);
+				}
+			}
+		}
+
+		body = arrayBody(line, "heapDel");
+		if (body != null) {
+			for (String el : splitTopLevel(body)) {
+				int pos = leafInt(el, -1);
+				if (pos < 0) continue;
+				Heap heap = Dungeon.level.heaps.get(pos);
+				if (heap != null) {
+					Dungeon.level.heaps.remove(pos);
+					if (heap.sprite != null) {
+						heap.sprite.killAndErase();
+					}
+				}
+			}
+		}
+
+		body = arrayBody(line, "cells");
+		if (body != null) {
+			ArrayList<String> f = splitTopLevel(body);
+			for (int i = 0; i + 1 < f.size(); i += 2) {
+				int cell = leafInt(f.get(i), -1);
+				int terrain = leafInt(f.get(i + 1), -1);
+				if (cell < 0 || cell >= Dungeon.level.map.length || terrain < 0) continue;
+				Dungeon.level.map[cell] = terrain;
+				GameScene.updateMap(cell);
+			}
+		}
+
+		body = arrayBody(line, "heroState");
+		if (body != null) {
+			ArrayList<String> f = splitTopLevel(body);
+			if (f.size() >= 8) {
+				Hero hero = Dungeon.hero;
+				hero.HP = leafInt(f.get(0), hero.HP);
+				hero.HT = leafInt(f.get(1), hero.HT);
+				hero.exp = leafInt(f.get(2), hero.exp);
+				hero.lvl = leafInt(f.get(3), hero.lvl);
+				Dungeon.gold = leafInt(f.get(4), Dungeon.gold);
+				//rebuild the backpack as display items; the puppet
+				//hero's equipped and quickslot state is the
+				//snapshot's and is not refreshed in v1
+				ArrayList<String> classes = splitTopLevel(stripBrackets(f.get(5)));
+				ArrayList<String> qtys = splitTopLevel(stripBrackets(f.get(6)));
+				ArrayList<String> lvls = splitTopLevel(stripBrackets(f.get(7)));
+				hero.belongings.backpack.items.clear();
+				for (int i = 0; i < classes.size(); i++) {
+					Class<?> cls = Reflection.forName(leafStr(classes.get(i)));
+					if (cls == null || !Item.class.isAssignableFrom(cls)) continue;
+					Item item = (Item) Reflection.newInstance(cls);
+					if (item == null) continue;
+					if (i < qtys.size()) item.quantity(Math.max(1, leafInt(qtys.get(i), 1)));
+					if (i < lvls.size()) item.level(leafInt(lvls.get(i), 0));
+					hero.belongings.backpack.items.add(item);
+				}
+			}
+		}
+
+		body = arrayBody(line, "buffs");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 2) continue;
+				int id = leafInt(f.get(0), -1);
+				if (id < 0) continue;
+				ArrayList<String> names = new ArrayList<>();
+				for (String n : splitTopLevel(stripBrackets(f.get(1)))) {
+					names.add(leafStr(n));
+				}
+				//stored only in v1: no buff icons are rendered for
+				//puppets yet
+				synchronized (puppetChars) {
+					puppetBuffs.put(id, names);
+				}
+			}
+		}
+
+		body = arrayBody(line, "log");
+		if (body != null) {
+			for (String el : splitTopLevel(body)) {
+				String text = leafStr(el);
+				//the host's prefixes (** / ++ / -- / @@) are baked
+				//into the line already, and GLog.i dispatches its
+				//text as-is, so this reproduces the line exactly.
+				//There is no log listener on the guest, so this
+				//cannot loop.
+				if (!text.isEmpty()) GLog.i(text);
+			}
+		}
+
+		body = arrayBody(line, "q");
+		if (body != null) {
+			ArrayList<String> f = splitTopLevel(body);
+			if (f.size() >= 2) {
+				guestHeroTicks = leafFloat(f.get(0), guestHeroTicks);
+				guestAllyTicks = leafFloat(f.get(1), guestAllyTicks);
+			}
+		}
+
+		if (allyMoved && ShatteredPixelDungeon.scene() instanceof GameScene) {
+			//fog follows player 2: recompute it from the ally,
+			//which is what Dungeon.observe does with the guest's
+			//viewer (observe also refreshes the scene's fog)
+			Dungeon.observe();
+		}
 	}
 
 	//***
@@ -1663,11 +2010,6 @@ public class CoopSession {
 		if (l != null) postToRender(l::onPeerJoined);
 	}
 
-	private static void fireListenerDesync(long check) {
-		Listener l = listener;
-		if (l != null) postToRender(() -> l.onDesync(check));
-	}
-
 	private static HeroClass parseHeroClass(String name) {
 		if (name == null) return null;
 		try {
@@ -1677,19 +2019,11 @@ public class CoopSession {
 		}
 	}
 
-	private static void sleep(long ms) {
-		try {
-			Thread.sleep(ms);
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-		}
-	}
-
 	//***
 	// Minimal JSON for our fixed message shapes. org.json is only an
 	// implementation dependency of SPD-classes, so it is not on core's
 	// compile classpath; these helpers build and read the handful of
-	// flat objects the relay protocol and the session use. Parsing is
+	// shapes the relay protocol and the session use. Parsing is
 	// tolerant: unknown fields are ignored, malformed lines yield
 	// nulls/fallbacks and are dropped by the caller.
 	//***
@@ -1744,83 +2078,13 @@ public class CoopSession {
 		return line.substring(p, end).trim();
 	}
 
-	private static long jsonLong(String line, String key, long fallback) {
-		String v = jsonStr(line, key);
-		if (v == null) return fallback;
-		try {
-			return Long.parseLong(v);
-		} catch (NumberFormatException e) {
-			return fallback;
-		}
-	}
-
-	private static int jsonInt(String line, String key, int fallback) {
-		long v = jsonLong(line, key, Long.MIN_VALUE);
-		return v == Long.MIN_VALUE ? fallback : (int) v;
-	}
-
-	private static float jsonFloat(String line, String key, float fallback) {
-		String v = jsonStr(line, key);
-		if (v == null) return fallback;
-		try {
-			return Float.parseFloat(v);
-		} catch (NumberFormatException e) {
-			return fallback;
-		}
-	}
-
 	//orders travel as strings: "C:<cell>" for a tap on a cell, "W"
-	//for a wait; queues broadcasts carry them in arrays
+	//for a wait
 	private static String encodeOrder(Order o) {
 		if ("WAIT".equals(o.kind)) {
 			return "W";
 		}
 		return "C:" + o.cell;
-	}
-
-	//reads the order array stored under a key. Tolerant like the rest
-	//of these helpers: anything malformed yields an empty list.
-	private static ArrayList<Order> parseOrders(String line, String key) {
-		ArrayList<Order> orders = new ArrayList<>();
-		String needle = "\"" + key + "\"";
-		int arrayStart = -1;
-		int from = 0;
-		while (arrayStart < 0) {
-			int i = line.indexOf(needle, from);
-			if (i < 0) return orders;
-			int prev = i - 1;
-			while (prev >= 0 && line.charAt(prev) == ' ') prev--;
-			int next = i + needle.length();
-			while (next < line.length() && line.charAt(next) == ' ') next++;
-			if (prev >= 0 && (line.charAt(prev) == '{' || line.charAt(prev) == ',')
-					&& next < line.length() && line.charAt(next) == ':') {
-				int p = next + 1;
-				while (p < line.length() && line.charAt(p) == ' ') p++;
-				if (p < line.length() && line.charAt(p) == '[') {
-					arrayStart = p;
-				} else {
-					return orders; //key found, but its value isn't an array
-				}
-			} else {
-				from = i + 1;
-			}
-		}
-
-		int p = arrayStart + 1;
-		while (p < line.length() && orders.size() < 1000) {
-			char c = line.charAt(p);
-			if (c == ']') break;
-			if (c == '"') {
-				int end = line.indexOf('"', p + 1);
-				if (end < 0) break;
-				Order o = decodeOrder(line.substring(p + 1, end));
-				if (o != null) orders.add(o);
-				p = end + 1;
-			} else {
-				p++;
-			}
-		}
-		return orders;
 	}
 
 	private static Order decodeOrder(String s) {
@@ -1838,5 +2102,175 @@ public class CoopSession {
 			}
 		}
 		return null;
+	}
+
+	//***
+	// JSON arrays (delta messages nest arrays inside the object, so
+	// the flat helpers above can't read them)
+	//***
+
+	//returns the inside of the array stored under key in a message
+	//line, or null. String- and nesting-aware.
+	private static String arrayBody(String line, String key) {
+		String needle = "\"" + key + "\"";
+		int from = 0;
+		while (true) {
+			int i = line.indexOf(needle, from);
+			if (i < 0) return null;
+			int prev = i - 1;
+			while (prev >= 0 && line.charAt(prev) == ' ') prev--;
+			int next = i + needle.length();
+			while (next < line.length() && line.charAt(next) == ' ') next++;
+			if (prev >= 0 && (line.charAt(prev) == '{' || line.charAt(prev) == ',')
+					&& next < line.length() && line.charAt(next) == ':') {
+				int p = next + 1;
+				while (p < line.length() && line.charAt(p) == ' ') p++;
+				if (p >= line.length() || line.charAt(p) != '[') return null;
+				int depth = 0;
+				boolean inStr = false;
+				for (int q = p; q < line.length(); q++) {
+					char c = line.charAt(q);
+					if (inStr) {
+						if (c == '\\') {
+							q++;
+						} else if (c == '"') {
+							inStr = false;
+						}
+					} else if (c == '"') {
+						inStr = true;
+					} else if (c == '[') {
+						depth++;
+					} else if (c == ']') {
+						depth--;
+						if (depth == 0) {
+							return line.substring(p + 1, q);
+						}
+					}
+				}
+				return null;
+			}
+			from = i + 1;
+		}
+	}
+
+	//splits a JSON array body at top-level commas: commas inside
+	//nested arrays or strings don't split
+	private static ArrayList<String> splitTopLevel(String body) {
+		ArrayList<String> parts = new ArrayList<>();
+		if (body == null) return parts;
+		int depth = 0;
+		boolean inStr = false;
+		int start = 0;
+		for (int i = 0; i < body.length(); i++) {
+			char c = body.charAt(i);
+			if (inStr) {
+				if (c == '\\') {
+					i++;
+				} else if (c == '"') {
+					inStr = false;
+				}
+			} else if (c == '"') {
+				inStr = true;
+			} else if (c == '[' || c == '{') {
+				depth++;
+			} else if (c == ']' || c == '}') {
+				depth--;
+			} else if (c == ',' && depth == 0) {
+				parts.add(body.substring(start, i).trim());
+				start = i + 1;
+			}
+		}
+		String last = body.substring(start).trim();
+		if (!last.isEmpty()) parts.add(last);
+		return parts;
+	}
+
+	//strips one level of surrounding [ ] from an array element
+	private static String stripBrackets(String s) {
+		s = s.trim();
+		if (s.length() >= 2 && s.charAt(0) == '[' && s.charAt(s.length() - 1) == ']') {
+			return s.substring(1, s.length() - 1);
+		}
+		return s;
+	}
+
+	//a leaf value: unquotes and unescapes a JSON string, or returns
+	//the trimmed raw text for numbers
+	private static String leafStr(String s) {
+		if (s == null) return "";
+		s = s.trim();
+		if (s.length() >= 2 && s.charAt(0) == '"') {
+			StringBuilder sb = new StringBuilder();
+			for (int i = 1; i < s.length(); i++) {
+				char c = s.charAt(i);
+				if (c == '\\' && i + 1 < s.length()) {
+					char e = s.charAt(++i);
+					switch (e) {
+						case 'n': sb.append('\n'); break;
+						case 'r': sb.append('\r'); break;
+						case 't': sb.append('\t'); break;
+						case 'u':
+							if (i + 4 < s.length()) {
+								try {
+									sb.append((char) Integer.parseInt(
+											s.substring(i + 1, i + 5), 16));
+									i += 4;
+								} catch (NumberFormatException ex) {
+									sb.append('u');
+								}
+							} else {
+								sb.append('u');
+							}
+							break;
+						default: sb.append(e); break;
+					}
+				} else if (c == '"') {
+					break;
+				} else {
+					sb.append(c);
+				}
+			}
+			return sb.toString();
+		}
+		return s;
+	}
+
+	private static int leafInt(String s, int fallback) {
+		try {
+			return Integer.parseInt(leafStr(s));
+		} catch (NumberFormatException e) {
+			return fallback;
+		}
+	}
+
+	private static float leafFloat(String s, float fallback) {
+		try {
+			return Float.parseFloat(leafStr(s));
+		} catch (NumberFormatException e) {
+			return fallback;
+		}
+	}
+
+	//escapes a string for inclusion in a JSON message we build
+	//(log lines carry arbitrary game text)
+	private static String escJson(String s) {
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			switch (c) {
+				case '"': sb.append("\\\""); break;
+				case '\\': sb.append("\\\\"); break;
+				case '\n': sb.append("\\n"); break;
+				case '\r': sb.append("\\r"); break;
+				case '\t': sb.append("\\t"); break;
+				default:
+					if (c < 0x20) {
+						sb.append(String.format(Locale.US, "\\u%04x", (int) c));
+					} else {
+						sb.append(c);
+					}
+			}
+		}
+		return sb.toString();
 	}
 }

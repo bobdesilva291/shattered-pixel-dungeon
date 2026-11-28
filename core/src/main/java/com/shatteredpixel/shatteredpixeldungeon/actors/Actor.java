@@ -26,6 +26,7 @@ import com.shatteredpixel.shatteredpixeldungeon.Statistics;
 import com.shatteredpixel.shatteredpixeldungeon.actors.blobs.Blob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.effects.TargetedCell;
 import com.watabou.noosa.Game;
 import com.watabou.utils.Bundlable;
@@ -281,7 +282,33 @@ public abstract class Actor implements Bundlable {
 		boolean interrupted = false;
 
 		do {
-			
+
+			//multiplayer fork (phase 3): in a co-op session the guest
+			//never simulates: its restored actors are display puppets
+			//driven by the host's deltas, so while puppet mode is set
+			//this thread waits instead of picking actors. The wait is
+			//in short slices so the flag clearing (session end, title
+			//screen) and the thread's own shutdown both land promptly.
+			//Strictly inert when puppetMode is false, which is always
+			//the case outside a guest session.
+			if (CoopSession.puppetMode) {
+				while (CoopSession.puppetMode && keepActorThreadAlive) {
+					try {
+						Thread.sleep( 100 );
+					} catch (InterruptedException e) {
+						//nothing interrupts this thread, and the
+						//interrupt flag is deliberately not restored:
+						//with it set, every later sleep would throw
+						//at once and the wait would spin
+						break;
+					}
+				}
+				if (!keepActorThreadAlive) {
+					break;
+				}
+				continue;
+			}
+
 			current = null;
 			if (!interrupted && !Game.switchingScene()) {
 				float earliest = Float.MAX_VALUE;

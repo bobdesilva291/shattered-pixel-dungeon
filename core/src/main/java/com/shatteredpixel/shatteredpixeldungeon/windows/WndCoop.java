@@ -127,12 +127,6 @@ public class WndCoop extends WndOptions {
 		}
 
 		@Override
-		public void onDesync(long check) {
-			showMessage("Desync detected at checkpoint " + check + ".\n\n" +
-					"The two games have diverged and no longer match.");
-		}
-
-		@Override
 		public void onError(String error) {
 			//handshake errors are already reported through the
 			//host/join callbacks, nothing extra to show here
