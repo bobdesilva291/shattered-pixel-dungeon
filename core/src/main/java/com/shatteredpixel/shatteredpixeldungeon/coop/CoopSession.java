@@ -179,10 +179,18 @@ public class CoopSession {
 			//session, so set it once here; setControlled is
 			//idempotent.
 			PlayerAlly.setControlled(true);
+			//the guest enters this scene directly from a snapshot,
+			//bypassing InterlevelScene, and GameScene.create never
+			//assigns the cell selector a listener: in the normal
+			//flow the transition scene installs the default tap
+			//listener via GameScene.ready() when it finishes. Do
+			//that here instead, or every tap on the guest dies at
+			//the selector's listener check and no intent is ever
+			//sent (the coop19/20 no-movement failure).
+			GameScene.ready();
 		}
 
 		if (role == Role.HOST) {
-			System.out.println("COOPDIAG onGameSceneCreate host: guestPresent=" + guestPresent + " started=" + started);
 			maybeStartGuestRun();
 		}
 	}
@@ -451,7 +459,6 @@ public class CoopSession {
 				//slot logic as its own taps (see hostRouteInput)
 				if (role != Role.HOST) return;
 				Order o = decodeOrder(jsonStr(line, "order"));
-				System.out.println("COOPDIAG intent received: " + (o == null ? "DECODE FAILED" : o.kind + " " + o.cell));
 				if (o == null) return;
 				hostRouteInput(false, o);
 				break;
@@ -464,6 +471,7 @@ public class CoopSession {
 				if (role != Role.HOST) return;
 				synchronized (queueLock) {
 					pendingAlly = null;
+					liveAlly = null;
 					recomputePendingTicksLocked();
 				}
 				break;
@@ -517,9 +525,6 @@ public class CoopSession {
 	//to the new floor). Sends the start handshake once, then a
 	//floor snapshot every time.
 	private static void maybeStartGuestRun() {
-		System.out.println("COOPDIAG maybeStartGuestRun: active=" + active + " guestPresent=" + guestPresent
-				+ " hero=" + (Dungeon.hero != null) + " level=" + (Dungeon.level != null)
-				+ " sceneIsGame=" + (ShatteredPixelDungeon.scene() instanceof GameScene) + " started=" + started);
 		if (!active || role != Role.HOST || !guestPresent) return;
 		if (Dungeon.hero == null || Dungeon.level == null) return;
 		if (!(ShatteredPixelDungeon.scene() instanceof GameScene)) return;
@@ -656,7 +661,7 @@ public class CoopSession {
 			return guestIntentSent;
 		}
 		synchronized (queueLock) {
-			return pendingHero != null;
+			return pendingHero != null || liveHero != null;
 		}
 	}
 
@@ -676,7 +681,6 @@ public class CoopSession {
 	//crosses the network as an intent and the host routes it on
 	//receipt. Neither path ever touches a live slot directly.
 	public static void submitLocalInput(String kind, int cell) {
-		System.out.println("COOPDIAG submitLocalInput: role=" + role + " active=" + active + " kind=" + kind + " cell=" + cell);
 		if (!active) return;
 		if (role == Role.HOST) {
 			hostRouteInput(true, new Order(kind, cell));
@@ -712,8 +716,6 @@ public class CoopSession {
 		synchronized (queueLock) {
 			busy = heroSide ? heroBusy : allyBusy;
 		}
-		System.out.println("COOPDIAG hostRouteInput: heroSide=" + heroSide + " kind=" + o.kind + " cell=" + o.cell
-				+ " busy=" + busy + " ch=" + (ch == null ? "null" : ch.getClass().getSimpleName()));
 		if (busy && ch != null && ch.isAlive()) {
 			if ("WAIT".equals(o.kind)) {
 				if (heroSide) {
@@ -761,7 +763,16 @@ public class CoopSession {
 		if (!active) return;
 		if (role == Role.HOST) {
 			synchronized (queueLock) {
+				//the live slot too: while frozen an input merges
+				//into it instantly, so clearing only the pending
+				//slot would leave the X with nothing to take back.
+				//A live slot is only consumed in-sim at the feed,
+				//under this same lock, so clearing it here is
+				//coherent: either the feed already took it (the
+				//action is in flight and no longer ours to clear)
+				//or it never starts.
 				pendingHero = null;
+				liveHero = null;
 				recomputePendingTicksLocked();
 			}
 		} else if (role == Role.GUEST) {
@@ -806,7 +817,6 @@ public class CoopSession {
 			heroBusy = false;
 		}
 		Order o = takeLive(true);
-		System.out.println("COOPDIAG feedHero: " + (o == null ? "empty" : o.kind + " " + o.cell));
 		if (o == null) return false;
 		synchronized (queueLock) {
 			heroBusy = true;
@@ -831,7 +841,6 @@ public class CoopSession {
 			allyBusy = false;
 		}
 		Order o = takeLive(false);
-		System.out.println("COOPDIAG feedAlly: " + (o == null ? "empty" : o.kind + " " + o.cell));
 		if (o == null) return false;
 		synchronized (queueLock) {
 			allyBusy = true;
@@ -855,7 +864,6 @@ public class CoopSession {
 	//settled state, so the host pushes a delta pass right away
 	//rather than waiting for the next cadence tick.
 	public static void onCharacterParked() {
-		System.out.println("COOPDIAG park: role=" + role);
 		if (!active) return;
 		synchronized (queueLock) {
 			frozen = true;
@@ -875,9 +883,6 @@ public class CoopSession {
 	private static void hostMergeAndMaybeRelease() {
 		boolean release;
 		synchronized (queueLock) {
-			System.out.println("COOPDIAG merge: frozen=" + frozen + " pendingHero=" + (pendingHero != null)
-					+ " pendingAlly=" + (pendingAlly != null) + " liveHero=" + (liveHero != null)
-					+ " liveAlly=" + (liveAlly != null) + " heroBusy=" + heroBusy + " allyBusy=" + allyBusy);
 			if (!active || role != Role.HOST || !frozen) return;
 			if (pendingHero != null) {
 				liveHero = pendingHero;
@@ -890,8 +895,6 @@ public class CoopSession {
 			hostHeroPendingTicks = 0;
 			hostAllyPendingTicks = 0;
 			release = computeReleaseLocked();
-			System.out.println("COOPDIAG merge verdict: release=" + release
-					+ " liveHero=" + (liveHero != null) + " liveAlly=" + (liveAlly != null));
 			if (release) frozen = false;
 		}
 		if (release) releaseParked();
@@ -930,7 +933,6 @@ public class CoopSession {
 	//is the only exit from the park (the render thread's update
 	//loop then wakes the actor thread, as with ordinary input)
 	private static void releaseParked() {
-		System.out.println("COOPDIAG releaseParked");
 		if (Dungeon.hero != null) {
 			Dungeon.hero.next();
 		}
@@ -1320,8 +1322,7 @@ public class CoopSession {
 			if (!deltaRunning) return;
 			try {
 				deltaPass();
-			} catch (Exception e) {
-				System.out.println("COOPDIAG deltaPass threw: " + e);
+			} catch (Exception ignored) {
 				//off-thread reads race the simulation; a failed pass
 				//is skipped and the next one self-heals
 			}
@@ -2036,7 +2037,6 @@ public class CoopSession {
 			if (f.size() >= 2) {
 				guestHeroTicks = leafFloat(f.get(0), guestHeroTicks);
 				guestAllyTicks = leafFloat(f.get(1), guestAllyTicks);
-				System.out.println("COOPDIAG guest q: hero=" + guestHeroTicks + " ally=" + guestAllyTicks);
 			}
 		}
 
