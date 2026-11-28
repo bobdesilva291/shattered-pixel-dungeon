@@ -862,16 +862,47 @@ public class Hero extends Char {
 	//time is charged here; the amount and the payer are exactly
 	//vanilla's. Outside a session this is precisely spendAndNext.
 	public void spendAndNextOutsideAction( float time ) {
-		if (CoopSession.active) {
+		if (CoopSession.allyActing()) {
+			//coop33 (W2): player 2's character is the one picking up
+			//(PlayerAlly.tryPickUp reuses the hero's pickup code for
+			//the shared inventory): the charge is player 2's, so it
+			//goes to the ally's clock, never player 1's
+			PlayerAlly.chargeActing( time );
+		} else if (CoopSession.active) {
 			spend( time );
 		} else {
 			spendAndNext( time );
 		}
 	}
 	
+	//coop33 run 4 (F2): set (session only) when actAttack launches the
+	//attack animation, cleared when onAttackComplete resolves it. Any
+	//routed input wakes the party (CoopSession.wakeParty → next()),
+	//which re-runs act() mid-swing; without this park the re-entered
+	//act() could start a new action whose sprite animation replaces the
+	//swing, and an interrupted animation never fires completion: the
+	//attack was lost (no damage, no attackDelay). See act()'s top.
+	private volatile boolean coopSwingInFlight = false;
+
+	public boolean coopSwingInFlight() {
+		return coopSwingInFlight;
+	}
+
 	@Override
 	public boolean act() {
-		
+
+		//coop33 run 4 (F2): an attack swing is still animating: park,
+		//touching nothing (no feed, no step), until onAttackComplete
+		//resolves it and its next() releases us. A flag whose animation
+		//is no longer running (replaced, or the sprite left the scene)
+		//is stale: drop it and act normally, so it can never wedge.
+		if (coopSwingInFlight) {
+			if (CoopSession.active && sprite != null && sprite.attackAnimating()) {
+				return false;
+			}
+			coopSwingInFlight = false;
+		}
+
 		//calls to dungeon.observe will also update hero's local FOV.
 		if (CoopSession.active) {
 			//multiplayer fork (phase 3): level.heroFOV follows the
@@ -975,6 +1006,10 @@ public class Hero extends Char {
 					}
 				} else {
 					ready();
+					//coop33 (W10): launch a fitted activation this
+					//input point just consumed, now that the hero
+					//is parked exactly as for a vanilla click
+					CoopSession.heroParked();
 				}
 			} else if (PlayerAlly.allyControlled()) {
 				//multiplayer fork (phase 2): while player 2's character is
@@ -1275,6 +1310,56 @@ public class Hero extends Char {
 	// so that the hero spends a turn even if the fail to pick up an item
 	public boolean waitOrPickup = false;
 
+	//multiplayer fork (coop33, W4): the pickup log line, moved out of
+	//actPickUp verbatim so player 2's pickups (which run the same
+	//item.doPickUp(Dungeon.hero, ...) into the shared inventory) can
+	//log the same line. Offline: exactly the vanilla text. In a
+	//session the line names the player ("Player 2 picked up: ...").
+	public static void logPickUp( Hero hero, Item item, boolean player2 ) {
+		//TODO this statement is getting silly, might be better to handle this as a propery of items
+		if (item instanceof Dewdrop
+				|| (item instanceof DwarfToken && Imp.Quest.mirrorUsed)
+				|| item instanceof TimekeepersHourglass.sandBag
+				|| item instanceof DriedRose.Petal
+				|| item instanceof Key
+				|| item instanceof Guidebook
+				|| (item instanceof MissileWeapon && !MissileWeapon.UpgradedSetTracker.pickupValid(hero, (MissileWeapon) item))) {
+			//Do Nothing
+		} else if (item instanceof DarkGold) {
+			DarkGold existing = hero.belongings.getItem(DarkGold.class);
+			if (existing != null){
+				String msg = Messages.get(DarkGold.class, "you_now_have", existing.quantity());
+				if (CoopSession.active) msg = CoopSession.attributed( player2, msg );
+				if (existing.quantity() >= 40) {
+					GLog.p(msg);
+				} else {
+					GLog.i(msg);
+				}
+			}
+		} else {
+
+			boolean important = item.unique && item.isIdentified() &&
+					(item instanceof Scroll || item instanceof Potion);
+			String msg = CoopSession.active
+					? Messages.get(PlayerAlly.class, "coop_you_now_have", CoopSession.playerName( player2 ), item.name())
+					: Messages.get(Hero.class, "you_now_have", item.name());
+			if (important) {
+				GLog.p( Messages.capitalize(msg) );
+			} else {
+				GLog.i( Messages.capitalize(msg) );
+			}
+		}
+	}
+
+	//multiplayer fork (coop33, W4): the failed-pickup line, see logPickUp
+	public static void logCantPickUp( Item item, boolean player2 ) {
+		GLog.newLine();
+		String msg = CoopSession.active
+				? Messages.get(PlayerAlly.class, "coop_you_cant_have", CoopSession.playerName( player2 ), item.name())
+				: Messages.get(Hero.class, "you_cant_have", item.name());
+		GLog.n(Messages.capitalize(msg));
+	}
+
 	private boolean actPickUp( HeroAction.PickUp action ) {
 		int dst = action.dst;
 		if (pos == dst) {
@@ -1285,35 +1370,8 @@ public class Hero extends Char {
 				if (item.doPickUp( this )) {
 					heap.pickUp();
 
-					//TODO this statement is getting silly, might be better to handle this as a propery of items
-					if (item instanceof Dewdrop
-							|| (item instanceof DwarfToken && Imp.Quest.mirrorUsed)
-							|| item instanceof TimekeepersHourglass.sandBag
-							|| item instanceof DriedRose.Petal
-							|| item instanceof Key
-							|| item instanceof Guidebook
-							|| (item instanceof MissileWeapon && !MissileWeapon.UpgradedSetTracker.pickupValid(this, (MissileWeapon) item))) {
-						//Do Nothing
-					} else if (item instanceof DarkGold) {
-						DarkGold existing = belongings.getItem(DarkGold.class);
-						if (existing != null){
-							if (existing.quantity() >= 40) {
-								GLog.p(Messages.get(DarkGold.class, "you_now_have", existing.quantity()));
-							} else {
-								GLog.i(Messages.get(DarkGold.class, "you_now_have", existing.quantity()));
-							}
-						}
-					} else {
+					logPickUp( this, item, false );
 
-						boolean important = item.unique && item.isIdentified() &&
-								(item instanceof Scroll || item instanceof Potion);
-						if (important) {
-							GLog.p( Messages.capitalize(Messages.get(this, "you_now_have", item.name())) );
-						} else {
-							GLog.i( Messages.capitalize(Messages.get(this, "you_now_have", item.name())) );
-						}
-					}
-					
 					curAction = null;
 				} else {
 
@@ -1343,8 +1401,7 @@ public class Hero extends Char {
 							|| item instanceof Key) {
 						//Do Nothing
 					} else {
-						GLog.newLine();
-						GLog.n(Messages.capitalize(Messages.get(this, "you_cant_have", item.name())));
+						logCantPickUp( item, false );
 					}
 
 					ready();
@@ -1382,7 +1439,10 @@ public class Hero extends Char {
 
 				if (noKey){
 
-						GLog.w( Messages.get(this, "locked_chest") );
+						//multiplayer fork (coop33, W4): name the player in a session
+						GLog.w( CoopSession.active
+								? CoopSession.attributed( CoopSession.allyActing(), Messages.get(this, "locked_chest") )
+								: Messages.get(this, "locked_chest") );
 						ready();
 						return false;
 
@@ -1651,6 +1711,8 @@ public class Hero extends Char {
 
 			}
 			//attack target cleared on onAttackComplete
+			//coop33 run 4 (F2): the swing is in flight until then
+			coopSwingInFlight = CoopSession.active;
 			sprite.attack( attackTarget.pos );
 
 			return false;
@@ -2022,7 +2084,10 @@ public class Hero extends Char {
 
 			path = null;
 
-			if (Actor.findChar( target ) == null) {
+			//multiplayer fork (coop33, W3): blockingCharAt is exactly
+			//Actor.findChar offline; in a session it ignores player 2's
+			//character (owner-directed player co-occupancy)
+			if (CoopSession.blockingCharAt( this, target ) == null) {
 				if (Dungeon.level.passable[target] || Dungeon.level.avoid[target]) {
 					step = target;
 				}
@@ -2042,7 +2107,7 @@ public class Hero extends Char {
 			else if (path.getLast() != target)
 				newPath = true;
 			else {
-				if (!Dungeon.level.passable[path.get(0)] || Actor.findChar(path.get(0)) != null) {
+				if (!Dungeon.level.passable[path.get(0)] || CoopSession.blockingCharAt(this, path.get(0)) != null) {
 					newPath = true;
 				}
 			}
@@ -2154,7 +2219,21 @@ public class Hero extends Char {
 			walkingToVisibleTrapInFog = false;
 		}
 		
-		Char ch = Actor.findChar( cell );
+		//multiplayer fork (coop33, W1 + W3): in an online session player
+		//2's character is never the target of player 1's tap. Vanilla
+		//turns a tap on an allied mob into HeroAction.Interact, and
+		//Char.interact SWAPS the two characters' positions, so any
+		//player 1 order that resolved onto player 2's cell moved player
+		//2: the "P1's order executes on P2" report. The host resolves a
+		//slotted order here at FEED time, not at tap time, so the tap-
+		//time partner-cell check in GameScene could never stop it (tap
+		//an empty cell, player 2 walks onto it before player 1's order
+		//feeds), and the host's keyboard steps bypassed that check
+		//entirely. With co-occupancy (W3) the partner's cell is simply
+		//walkable, so the tap resolves exactly as if the cell were
+		//empty (a move, or the heap/terrain action there). blockingCharAt
+		//is exactly Actor.findChar offline.
+		Char ch = CoopSession.blockingCharAt( this, cell );
 		Heap heap = Dungeon.level.heaps.get( cell );
 
 		if (Dungeon.level.map[cell] == Terrain.ALCHEMY && cell != pos) {
@@ -2297,7 +2376,9 @@ public class Hero extends Char {
 				this.exp = 0;
 
 				GLog.newLine();
-				GLog.p( Messages.get(this, "level_cap"));
+				GLog.p( CoopSession.active
+						? CoopSession.attributed(false, Messages.get(this, "level_cap"))
+						: Messages.get(this, "level_cap"));
 				Sample.INSTANCE.play( Assets.Sounds.LEVELUP );
 			}
 			
@@ -2307,7 +2388,12 @@ public class Hero extends Char {
 			
 			if (sprite != null) {
 				GLog.newLine();
-				GLog.p( Messages.get(this, "new_level") );
+				if (CoopSession.active) {
+					//multiplayer fork (coop33, W4): the level belongs to player 1
+					GLog.p( Messages.get(PlayerAlly.class, "coop_new_level", CoopSession.playerName(false), lvl) );
+				} else {
+					GLog.p( Messages.get(this, "new_level") );
+				}
 				sprite.showStatus( CharSprite.POSITIVE, Messages.get(Hero.class, "level_up") );
 				Sample.INSTANCE.play( Assets.Sounds.LEVELUP );
 				if (lvl < Talent.tierLevelThresholds[Talent.MAX_TALENT_TIERS+1]){
@@ -2349,7 +2435,8 @@ public class Hero extends Char {
 		if (sprite != null && added) {
 			String msg = buff.heroMessage();
 			if (msg != null){
-				GLog.w(msg);
+				//multiplayer fork (coop33, W4): in a session, name the player
+				GLog.w(CoopSession.active ? CoopSession.attributed(false, msg) : msg);
 			}
 
 			if (buff instanceof Paralysis || buff instanceof Vertigo) {
@@ -2569,6 +2656,9 @@ public class Hero extends Char {
 	
 	@Override
 	public void onAttackComplete() {
+
+		//coop33 run 4 (F2): the swing resolves now (both branches)
+		coopSwingInFlight = false;
 
 		if (attackTarget == null){
 			curAction = null;
@@ -2839,7 +2929,10 @@ public class Hero extends Char {
 		}
 		
 		if (smthFound) {
-			GLog.w( Messages.get(this, "noticed_smth") );
+			//multiplayer fork (coop33, W4): name the player in a session
+			GLog.w( CoopSession.active
+					? CoopSession.attributed( false, Messages.get(this, "noticed_smth") )
+					: Messages.get(this, "noticed_smth") );
 			Sample.INSTANCE.play( Assets.Sounds.SECRET );
 			interrupt();
 		}
@@ -2891,6 +2984,10 @@ public class Hero extends Char {
 
 	@Override
 	public void next() {
+		//multiplayer fork (coop33, W10): any release of the hero ends
+		//a fitted activation's in-flight window (inert offline: the
+		//flag is only ever set in a session)
+		CoopSession.noteHeroReleased();
 		if (isAlive())
 			super.next();
 	}

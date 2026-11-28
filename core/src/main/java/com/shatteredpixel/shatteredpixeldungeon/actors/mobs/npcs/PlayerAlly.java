@@ -21,6 +21,7 @@
 
 package com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs;
 
+import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
@@ -31,12 +32,24 @@ import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.items.Item;
 import com.shatteredpixel.shatteredpixeldungeon.items.armor.glyphs.Viscosity;
+import com.shatteredpixel.shatteredpixeldungeon.items.keys.CrystalKey;
+import com.shatteredpixel.shatteredpixeldungeon.items.keys.GoldenKey;
+import com.shatteredpixel.shatteredpixeldungeon.items.keys.IronKey;
+import com.shatteredpixel.shatteredpixeldungeon.items.keys.Key;
+import com.shatteredpixel.shatteredpixeldungeon.items.keys.WornKey;
+import com.shatteredpixel.shatteredpixeldungeon.items.rings.RingOfWealth;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Wraith;
+import com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter;
+import com.shatteredpixel.shatteredpixeldungeon.effects.Speck;
+import com.shatteredpixel.shatteredpixeldungeon.journal.Notes;
 import com.shatteredpixel.shatteredpixeldungeon.levels.Level;
+import com.shatteredpixel.shatteredpixeldungeon.levels.Terrain;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.PlayerAllySprite;
 import com.shatteredpixel.shatteredpixeldungeon.utils.GLog;
 import com.watabou.noosa.Camera;
+import com.watabou.noosa.audio.Sample;
 import com.watabou.utils.PathFinder;
 import com.watabou.utils.Random;
 
@@ -86,6 +99,18 @@ public class PlayerAlly extends DirectableAlly {
 		targetEnemy = null;
 		waitQueued = false;
 		awaitingInput = false;
+		interactKind = INTERACT_NONE;
+		attackInFlight = false;
+		//coop33 run 4 (F6): a death not dealt by a character (a trap,
+		//a haunted chest's curse, fire, poison, ...) never reaches
+		//Char.attack's "<mob> killed Player 2..." line, so player 2 died
+		//silently. Name it here. Char-sourced deaths are left to
+		//Char.attack's line (no double line); a character's non-attack
+		//damage (an ability) stays silent, a recorded gap. Host only:
+		//the line is forwarded to the guest like every log line.
+		if (CoopSession.active && CoopSession.isHost() && !(cause instanceof Char)) {
+			GLog.n(Messages.get(PlayerAlly.class, "coop_died", CoopSession.playerName(true)));
+		}
 		super.die(cause);
 	}
 
@@ -105,6 +130,19 @@ public class PlayerAlly extends DirectableAlly {
 	public static HeroClass chosenClass = null;
 	//whether this run has already been offered the class-choice window
 	public static boolean classChoiceOffered = false;
+
+	//coop33 run 4 (F3): the death latch is per run, so it travels in the
+	//save bundle (Dungeon.saveGame writes it only when set, so saves
+	//without a player 2 death are unchanged; Dungeon.loadGame restores
+	//it in a session). Run 3 cleared it on every session load, which
+	//resurrected player 2 when loading a save made after they died.
+	public static boolean deathLatched() {
+		return deadThisRun;
+	}
+
+	public static void restoreDeathLatch(boolean dead) {
+		deadThisRun = dead;
+	}
 
 	public static void resetForNewRun() {
 		controlled = false;
@@ -210,6 +248,17 @@ public class PlayerAlly extends DirectableAlly {
 		}
 	}
 
+	//coop33 (W1): the control flag is a static that survived both a
+	//save load (only Dungeon.init resets it) and the end of a guest
+	//session (bindControl sets it, nothing cleared it). A host whose
+	//flag was left on made Dungeon.viewer() player 2's character and
+	//sent player 1's movement and wait keys down the ally branches.
+	//The session forces it to its role's value at every scene and
+	//clears it when a session ends; no toggle side effects.
+	public static void forceControlFlag(boolean value) {
+		controlled = value;
+	}
+
 	public static void toggleControl() {
 		PlayerAlly ally = findAlly();
 		if (ally == null || !ally.isAlive()) return;
@@ -244,9 +293,11 @@ public class PlayerAlly extends DirectableAlly {
 	}
 
 	public void queueWait() {
+		clearRequested = false;
 		waitQueued = true;
 		targetCell = -1;
 		targetEnemy = null;
+		interactKind = INTERACT_NONE;
 	}
 
 	//drops any queued order without spending a turn
@@ -254,6 +305,88 @@ public class PlayerAlly extends DirectableAlly {
 		targetCell = -1;
 		targetEnemy = null;
 		waitQueued = false;
+		interactKind = INTERACT_NONE;
+	}
+
+	//***
+	// coop33 (W2): click-to-interact, mirroring Hero.handle's action set.
+	// A cell order may carry an interaction to perform when the walk
+	// gets there; targetCell stays the order's cell, so every existing
+	// reader (hasOrders, the readout, the commitment gate) sees an
+	// interaction order exactly like a move order.
+	//***
+
+	public static final int INTERACT_NONE = 0;
+	public static final int INTERACT_PICKUP = 1;  //plain heap: pick up on arrival
+	public static final int INTERACT_CHEST = 2;   //chest / locked / crystal chest / tomb / skeleton / remains: open from adjacent or on it
+	public static final int INTERACT_UNLOCK = 3;  //locked / crystal door, locked exit: unlock from adjacent
+	public static final int INTERACT_NPC = 4;     //an NPC: interact from adjacent instead of pathing onto it
+	private volatile int interactKind = INTERACT_NONE;
+	private volatile Char interactTarget = null;
+
+	public int interactKind() {
+		return interactKind;
+	}
+
+	//coop33 (W5): true from the moment doAttack launches an animated
+	//attack until onAttackComplete resolves it. Between those two
+	//points the ally has no order fields set, yet its swing is real
+	//engine time in flight: the commitment check (isCommitted) and the
+	//readout pricing both read this, so player 2's swing is no longer
+	//invisible time.
+	private volatile boolean attackInFlight = false;
+
+	public boolean attackInFlight() {
+		return attackInFlight;
+	}
+
+	//coop33 (W5): the ally's commitment fact for the session gate: an
+	//order in its fields, or an attack swing still resolving
+	public boolean isCommitted() {
+		if (clearRequested) return attackInFlight;
+		return hasOrders() || attackInFlight;
+	}
+
+	//coop33 (W5b): player 2's X button. Set from the net reader
+	//thread; honored by act() at its next step boundary (the top of
+	//act), so the order fields are never yanked out from under a
+	//step in progress. Any new order supersedes the request.
+	private volatile boolean clearRequested = false;
+
+	public void requestClear() {
+		clearRequested = true;
+	}
+
+	public boolean clearIsRequested() {
+		return clearRequested;
+	}
+
+	@Override
+	public void onAttackComplete() {
+		try {
+			if (CoopSession.active) CoopSession.beginAllyAction();
+			super.onAttackComplete();
+		} finally {
+			if (CoopSession.active) CoopSession.endAllyAction();
+			attackInFlight = false;
+		}
+	}
+
+	//coop33 (W2): time charged by hero-side pickup code while this
+	//character is the one acting (Hero.spendAndNextOutsideAction
+	//redirects it here, see CoopSession.allyActing). Spent by the
+	//ally itself right after the pickup returns, so the charge lands
+	//on player 2's clock, not player 1's.
+	private static float pendingActingCharge = 0;
+
+	public static void chargeActing(float time) {
+		pendingActingCharge += time;
+	}
+
+	private float takeActingCharge() {
+		float t = pendingActingCharge;
+		pendingActingCharge = 0;
+		return t;
 	}
 
 	//multiplayer fork (phase 3): true while this character still has an
@@ -279,28 +412,74 @@ public class PlayerAlly extends DirectableAlly {
 		return waitQueued;
 	}
 
+	private void setCellOrder(int cell, int kind, Char target) {
+		clearRequested = false;
+		targetEnemy = null;
+		waitQueued = false;
+		interactTarget = target;
+		interactKind = kind;
+		targetCell = cell;
+	}
+
 	//the ally's equivalent of Hero.handle: converts a clicked cell into an order
 	public boolean handleCell(int cell) {
 		if (cell == -1 || !isAlive()) {
 			return false;
 		}
 
+		//coop33 (W1/W3): blockingCharAt is exactly Actor.findChar
+		//offline; in a session it skips the hero (player co-occupancy),
+		//so a tap on player 1's cell is an ordinary order for that
+		//cell and never targets player 1
+		Char ch = CoopSession.blockingCharAt(this, cell);
+		Heap heap = Dungeon.level.heaps.get(cell);
+
 		if (cell == pos) {
+			//vanilla: a tap on your own cell picks up what is there
+			if (CoopSession.active && heap != null && heap.type == Heap.Type.HEAP && !heap.isEmpty()) {
+				setCellOrder(cell, INTERACT_PICKUP, null);
+				return true;
+			}
 			queueWait();
 			return true;
 		}
 
-		Char ch = Actor.findChar(cell);
 		if (ch != null && ch != this && ch.alignment == Alignment.ENEMY) {
+			clearRequested = false;
 			targetEnemy = ch;
 			targetCell = -1;
 			waitQueued = false;
+			interactKind = INTERACT_NONE;
+			return true;
+		}
+
+		if (!CoopSession.active) {
+			//offline (phase 2 local play): unchanged
+			setCellOrder(cell, INTERACT_NONE, null);
+			return true;
+		}
+
+		//coop33 (W2): the hero's click-to-interact set, in Hero.handle's
+		//order of precedence (alchemy, mining, shops and level
+		//transitions are hero-only; see the W2 table in the report)
+		if (ch instanceof NPC && ch.alignment != Alignment.ENEMY
+				&& (fieldOfView == null || fieldOfView[cell] || Char.hasProp(ch, Property.OBJECT))) {
+			setCellOrder(cell, INTERACT_NPC, ch);
+		} else if (heap != null && heap.type != Heap.Type.HEAP && heap.type != Heap.Type.FOR_SALE) {
+			//chests and similar open even with enemies near (Hero.handle)
+			setCellOrder(cell, INTERACT_CHEST, null);
+		} else if (heap != null && heap.type == Heap.Type.HEAP && visibleEnemies.isEmpty()) {
+			//"moving to an item doesn't auto-pickup when enemies are near"
+			setCellOrder(cell, INTERACT_PICKUP, null);
+		} else if (Dungeon.level.map[cell] == Terrain.LOCKED_DOOR
+				|| Dungeon.level.map[cell] == Terrain.CRYSTAL_DOOR
+				|| Dungeon.level.map[cell] == Terrain.LOCKED_EXIT) {
+			setCellOrder(cell, INTERACT_UNLOCK, null);
 		} else {
-			//move toward the cell. Also used for cells occupied by the hero or
-			//another ally: pathfinding stops as close as it can get.
-			targetEnemy = null;
-			targetCell = cell;
-			waitQueued = false;
+			//a move. Also used for cells occupied by the hero (co-
+			//occupancy) or another ally: pathfinding stops as close as
+			//it can get.
+			setCellOrder(cell, INTERACT_NONE, null);
 		}
 		return true;
 	}
@@ -344,6 +523,23 @@ public class PlayerAlly extends DirectableAlly {
 	@Override
 	protected boolean act() {
 
+		//coop33 run 4 (F2): an attack swing is still animating. act()
+		//DOES run again mid-swing: every routed input wakes the party
+		//(CoopSession.wakeParty → next()). Feeding or stepping now would
+		//replace the swing's animation, which then never completes, and
+		//the attack would be lost (no damage, no attackDelay). So park,
+		//touching nothing (flag kept, nothing fed, isCommitted stays
+		//true), until onAttackComplete resolves it and its next()
+		//releases us. A flag whose animation is no longer running
+		//(replaced, or the sprite left the scene) is stale: drop it and
+		//act normally, so it can never wedge the session.
+		if (attackInFlight) {
+			if (CoopSession.active && sprite != null && sprite.attackAnimating()) {
+				return false;
+			}
+			attackInFlight = false;
+		}
+
 		//same FOV upkeep Char.act performs, so our pathfinding works
 		if (fieldOfView == null || fieldOfView.length != Dungeon.level.length()) {
 			fieldOfView = new boolean[Dungeon.level.length()];
@@ -375,6 +571,14 @@ public class PlayerAlly extends DirectableAlly {
 		}
 
 		awaitingInput = false;
+		//(coop33 run 4: the attackInFlight handling moved to the top of
+		//act(); the run-3 premise that act() can't re-run mid-swing was
+		//false)
+		if (clearRequested) {
+			//coop33 (W5b): the X button, at this step boundary
+			clearRequested = false;
+			clearOrders();
+		}
 
 		if (paralysed > 0) {
 			spend(TICK);
@@ -427,7 +631,19 @@ public class PlayerAlly extends DirectableAlly {
 					//re-evaluates after each exchange instead of player 2
 					//fighting to the death on a single click
 					targetEnemy = null;
-					return doAttack(enemy);
+					//coop33 (W5): an animated swing is in flight until
+					//onAttackComplete; an unanimated one resolved
+					//inside doAttack (returns true)
+					attackInFlight = CoopSession.active;
+					boolean resolved;
+					try {
+						if (CoopSession.active) CoopSession.beginAllyAction();
+						resolved = doAttack(enemy);
+					} finally {
+						if (CoopSession.active) CoopSession.endAllyAction();
+					}
+					if (resolved) attackInFlight = false;
+					return resolved;
 				} else {
 					int oldPos = pos;
 					if (getCloser(enemy.pos)) {
@@ -461,9 +677,49 @@ public class PlayerAlly extends DirectableAlly {
 
 			//move order: one step per turn, like the hero's move action
 			if (targetCell != -1) {
+				//coop33 (W2): an interaction order performs its
+				//interaction once in reach, instead of stepping onto
+				//the cell (chests are passable: the old walk-on bug)
+				int kind = interactKind;
+				if (kind == INTERACT_CHEST || kind == INTERACT_UNLOCK || kind == INTERACT_NPC) {
+					boolean inReach = Dungeon.level.adjacent(pos, targetCell)
+							|| (kind == INTERACT_CHEST && pos == targetCell);
+					if (kind == INTERACT_NPC) {
+						Char t = interactTarget;
+						if (t == null || !t.isAlive()) {
+							clearOrders();
+							continue;
+						}
+						//the NPC may have moved: follow it
+						targetCell = t.pos;
+						inReach = Dungeon.level.adjacent(pos, t.pos);
+					}
+					if (inReach) {
+						int cell = targetCell;
+						clearOrders();
+						float cost;
+						try {
+							CoopSession.beginAllyAction();
+							cost = performInteraction(kind, cell);
+						} finally {
+							CoopSession.endAllyAction();
+						}
+						if (cost > 0) {
+							spend(cost);
+							return true;
+						}
+						//no time charged (vanilla charges none either,
+						//e.g. NPC talk, or a locked chest with no
+						//key): the order is done, loop back
+						continue;
+					}
+				}
 				if (targetCell == pos) {
 					targetCell = -1;
-					tryPickUp();
+					if (tryPickUp()) {
+						//coop33 (W2): the pickup charged its time
+						return true;
+					}
 					//the order is complete without a step: loop back
 					//(a session may feed the next order; local play
 					//breaks to the tail), instead of falling through
@@ -474,7 +730,7 @@ public class PlayerAlly extends DirectableAlly {
 						spend(1 / speed());
 						boolean moved = moveSprite(oldPos, pos);
 						refreshVision();
-						if (pos == targetCell) {
+						if (pos == targetCell && interactKind != INTERACT_CHEST) {
 							targetCell = -1;
 							tryPickUp();
 						}
@@ -533,6 +789,19 @@ public class PlayerAlly extends DirectableAlly {
 				Camera.main.panFollow(sprite, 5f);
 			}
 			return false;
+		} else if (CoopSession.active) {
+			//coop33 (W2): reached only when an order fed in this very
+			//call finished without charging time (a zero-time
+			//interaction: NPC talk, a locked chest with no key, an
+			//arrival pickup that failed). Vanilla's hero parks at
+			//ready() for these, charging nothing; the old fall-through
+			//charged player 2 a hold tick. Park exactly as the input
+			//point does; the next input wakes us (wakeParty).
+			awaitingInput = true;
+			if (CoopSession.isGuest() && sprite != null) {
+				Camera.main.panFollow(sprite, 5f);
+			}
+			return false;
 		} else {
 			//hold position, never block the turn flow
 			spend(TICK);
@@ -542,13 +811,204 @@ public class PlayerAlly extends DirectableAlly {
 
 	//items the ally walks onto go into the hero's (shared, for now) inventory,
 	//using the game's regular pickup logic
-	private void tryPickUp() {
+	//returns true when time was charged (session pickup)
+	private boolean tryPickUp() {
+		int kind = interactKind;
+		interactKind = INTERACT_NONE;
+		interactTarget = null;
+		//coop33 (W2): in a session, mirror the hero: a walk that ended
+		//on an item picks it up only when the order was a pickup (the
+		//hero's tap became a plain Move when enemies were near)
+		if (CoopSession.active && kind != INTERACT_PICKUP) return false;
 		Heap heap = Dungeon.level.heaps.get(pos);
 		if (heap != null && heap.type == Heap.Type.HEAP && !heap.isEmpty()) {
 			Item item = heap.peek();
-			if (item.doPickUp(Dungeon.hero, pos)) {
-				heap.pickUp();
+			if (!CoopSession.active) {
+				//offline (phase 2 local play): unchanged
+				if (item.doPickUp(Dungeon.hero, pos)) {
+					heap.pickUp();
+				}
+				return false;
 			}
+			//inside the acting block: Heap.pickUp logs the
+			//"Player 2 picked up" line (W4) and the pickup's time
+			//charge is redirected to this character (W2)
+			try {
+				CoopSession.beginAllyAction();
+				if (item.doPickUp(Dungeon.hero, pos)) {
+					heap.pickUp();
+				} else if (!(item instanceof com.shatteredpixel.shatteredpixeldungeon.items.Dewdrop
+						|| item instanceof com.shatteredpixel.shatteredpixeldungeon.items.artifacts.TimekeepersHourglass.sandBag
+						|| item instanceof com.shatteredpixel.shatteredpixeldungeon.items.artifacts.DriedRose.Petal
+						|| item instanceof Key
+						//coop33 run 4 (F6): the discarded dwarf token,
+						//silent in Hero.logPickUp. (With the mirror used,
+						//DwarfToken.doPickUp always succeeds, so this is
+						//parity insurance; a token refused for a full pack
+						//still logs, exactly as the hero's does.)
+						|| (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.quest.DwarfToken
+							&& Imp.Quest.mirrorUsed))) {
+					//the same item classes Hero.actPickUp stays silent for
+					com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero.logCantPickUp(item, true);
+				}
+			} finally {
+				CoopSession.endAllyAction();
+			}
+			//the pickup's own time (Item.pickupDelay, charged through
+			//Hero.spendAndNextOutsideAction and redirected here)
+			float t = takeActingCharge();
+			if (t > 0) {
+				spend(t);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	//coop33 (W2): performs one in-reach interaction for player 2,
+	//mirroring the hero's action (Hero.actOpenChest + onOperateComplete,
+	//Hero.actUnlock + onOperateComplete, Hero.actInteract). Returns the
+	//time to charge, which is the hero's charge for the same action.
+	//Host actor thread only, inside a session.
+	private float performInteraction(int kind, int cell) {
+		if (sprite != null) sprite.turnTo(pos, cell);
+		switch (kind) {
+			case INTERACT_CHEST: {
+				Heap heap = Dungeon.level.heaps.get(cell);
+				if (heap == null || heap.type == Heap.Type.HEAP || heap.type == Heap.Type.FOR_SALE) {
+					return 0;
+				}
+				boolean hasKey = true;
+				//coop33 run 4 (F6): the skeleton key's replacement
+				//tracker (a hero buff) counts every lock opened with a
+				//key on this floor, whoever opened it, exactly as
+				//Hero.onOperateComplete does; otherwise player 2's
+				//openings leave its counts high and excess keys are
+				//never discarded. (The cursed key's "distracted" roll is
+				//NOT mirrored: it is the hero fumbling with his own
+				//cursed artifact; player 2 doesn't use it.)
+				com.shatteredpixel.shatteredpixeldungeon.items.artifacts.SkeletonKey.KeyReplacementTracker keyUseTrack = Dungeon.hero == null ? null
+						: Dungeon.hero.buff(com.shatteredpixel.shatteredpixeldungeon.items.artifacts.SkeletonKey.KeyReplacementTracker.class);
+				if (heap.type == Heap.Type.LOCKED_CHEST) {
+					hasKey = Dungeon.branch == 0 && Notes.remove(new GoldenKey(Dungeon.depth));
+					if (hasKey && keyUseTrack != null) keyUseTrack.processGoldLockOpened();
+				} else if (heap.type == Heap.Type.CRYSTAL_CHEST) {
+					hasKey = Dungeon.branch == 0 && Notes.remove(new CrystalKey(Dungeon.depth));
+					if (hasKey && keyUseTrack != null) keyUseTrack.processCrystalLockOpened();
+				}
+				if (!hasKey) {
+					GLog.w(CoopSession.attributed(true, Messages.get(com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero.class, "locked_chest")));
+					return 0;
+				}
+				switch (heap.type) {
+					case TOMB:
+						Sample.INSTANCE.play(Assets.Sounds.TOMB);
+						break;
+					case SKELETON:
+					case REMAINS:
+						Sample.INSTANCE.play(Assets.Sounds.BONES);
+						break;
+					default:
+						Sample.INSTANCE.play(Assets.Sounds.UNLOCK);
+				}
+				GameScene.updateKeyDisplay();
+				openHeap(heap);
+				return Key.TIME_TO_UNLOCK;
+			}
+			case INTERACT_UNLOCK: {
+				int door = Dungeon.level.map[cell];
+				boolean hasKey = false;
+				//coop33 run 4 (F6): replacement tracker, as for chests
+				com.shatteredpixel.shatteredpixeldungeon.items.artifacts.SkeletonKey.KeyReplacementTracker keyUseTrack = Dungeon.hero == null ? null
+						: Dungeon.hero.buff(com.shatteredpixel.shatteredpixeldungeon.items.artifacts.SkeletonKey.KeyReplacementTracker.class);
+				if (Dungeon.branch == 0) {
+					if (door == Terrain.LOCKED_DOOR) {
+						hasKey = Notes.remove(new IronKey(Dungeon.depth));
+						if (hasKey) {
+							if (keyUseTrack != null) keyUseTrack.processIronLockOpened();
+							Level.set(cell, Terrain.DOOR);
+						}
+					} else if (door == Terrain.CRYSTAL_DOOR) {
+						hasKey = Notes.remove(new CrystalKey(Dungeon.depth));
+						if (hasKey) {
+							if (keyUseTrack != null) keyUseTrack.processCrystalLockOpened();
+							Level.set(cell, Terrain.EMPTY);
+							Sample.INSTANCE.play(Assets.Sounds.TELEPORT);
+							CellEmitter.get(cell).start(Speck.factory(Speck.DISCOVER), 0.025f, 20);
+						}
+					} else if (door == Terrain.LOCKED_EXIT) {
+						hasKey = Notes.remove(new WornKey(Dungeon.depth));
+						if (hasKey) Level.set(cell, Terrain.UNLOCKED_EXIT);
+					}
+				}
+				if (!hasKey) {
+					GLog.w(CoopSession.attributed(true, Messages.get(com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero.class, "locked_door")));
+					return 0;
+				}
+				Sample.INSTANCE.play(Assets.Sounds.UNLOCK);
+				GameScene.updateKeyDisplay();
+				GameScene.updateMap(cell);
+				return Key.TIME_TO_UNLOCK;
+			}
+			case INTERACT_NPC: {
+				Char t = Actor.findChar(cell);
+				//coop33 run 4 (F4): the Ghost and the Rat King hand a
+				//non-hero caller to super.interact, which resolves to
+				//Char.interact: the position SWAP. They are the only
+				//NPCs in npcs/ that delegate that way (grep
+				//"super.interact"); every other quest NPC returns early
+				//for a non-hero. Mirror that hero-guard: nothing happens,
+				//no swap, no time charged. (Ally NPCs with no interact
+				//override, e.g. mirror images, still swap with player 2,
+				//as they do with the hero: vanilla ally semantics.)
+				if (t instanceof Ghost || t instanceof RatKing) {
+					return 0;
+				}
+				if (t instanceof NPC && t.isAlive() && t.canInteract(this)) {
+					//the NPC's own interact, with player 2 as the
+					//interacting character (the hero's Interact passes
+					//the hero). NPCs whose dialogue/quest is hero-only
+					//(they check c != Dungeon.hero) do nothing, as they
+					//do for every non-hero; see the W2 table.
+					t.interact(this);
+				}
+				return 0;
+			}
+		}
+		return 0;
+	}
+
+	//Heap.open(Hero), with player 2 as the opener: the tomb's wraiths
+	//spawn around player 2 and a haunted heap's curse hits player 2.
+	//The Ring of Wealth bonus stays the hero's (it is his ring).
+	private void openHeap(Heap heap) {
+		switch (heap.type) {
+			case TOMB:
+				Wraith.spawnAround(pos);
+				break;
+			case REMAINS:
+			case SKELETON:
+				CellEmitter.center(heap.pos).start(Speck.factory(Speck.RATTLE), 0.1f, 3);
+				break;
+			default:
+		}
+		if (heap.haunted) {
+			if (Wraith.spawnAt(heap.pos) == null) {
+				damage(HP / 2, heap);
+			}
+			Sample.INSTANCE.play(Assets.Sounds.CURSED);
+		}
+		heap.type = Heap.Type.HEAP;
+		if (Dungeon.hero != null) {
+			java.util.ArrayList<Item> bonus = RingOfWealth.tryForBonusDrop(Dungeon.hero, 1);
+			if (bonus != null && !bonus.isEmpty()) {
+				heap.items.addAll(0, bonus);
+				RingOfWealth.showFlareForBonusDrop(heap.sprite);
+			}
+		}
+		if (heap.sprite != null) {
+			heap.sprite.link();
+			heap.sprite.drop();
 		}
 	}
 

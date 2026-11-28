@@ -24,6 +24,8 @@ package com.shatteredpixel.shatteredpixeldungeon.ui;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.SPDAction;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.PixelScene;
@@ -102,7 +104,7 @@ public class AttackIndicator extends Tag {
 
 			if (Dungeon.hero.isAlive()) {
 
-				enable(Dungeon.hero.ready);
+				enable(coopReady());
 
 			} else {
 				visible( false );
@@ -114,7 +116,24 @@ public class AttackIndicator extends Tag {
 	private synchronized void checkEnemies() {
 
 		candidates.clear();
-		int v = Dungeon.hero.visibleEnemies();
+		//multiplayer fork (coop33, W9): on the guest the hero is a
+		//puppet (its visible-enemy list is the snapshot's and never
+		//refreshes); the guest's attack tag targets enemies next to
+		//its own character, player 2's, in its own field of view
+		if (CoopSession.puppetMode) {
+			PlayerAlly ally = PlayerAlly.findAlly();
+			if (ally != null && Dungeon.level != null) {
+				for (Mob mob : Dungeon.level.mobs.toArray(new Mob[0])) {
+					if (mob != ally && mob.isAlive() && mob.alignment == Char.Alignment.ENEMY
+							&& mob.pos >= 0 && mob.pos < Dungeon.level.length()
+							&& Dungeon.level.heroFOV[mob.pos]
+							&& Dungeon.level.adjacent(ally.pos, mob.pos)) {
+						candidates.add(mob);
+					}
+				}
+			}
+		}
+		int v = CoopSession.puppetMode ? 0 : Dungeon.hero.visibleEnemies();
 		for (int i=0; i < v; i++) {
 			Mob mob = Dungeon.hero.visibleEnemy( i );
 			if ( Dungeon.hero.canAttack( mob) ) {
@@ -179,17 +198,26 @@ public class AttackIndicator extends Tag {
 
 	@Override
 	protected void onPointerDown() {
-		if (enabled && Dungeon.hero.ready) brightnessWithColor(1.5f);
+		if (enabled && coopReady()) brightnessWithColor(1.5f);
 	}
 
 	@Override
 	protected void onPointerUp() {
-		if (enabled && Dungeon.hero.ready) brightnessWithColor(1f);
+		if (enabled && coopReady()) brightnessWithColor(1f);
 	}
 	
 	@Override
 	protected void onClick() {
 		super.onClick();
+		//multiplayer fork (coop33, W9): the guest's tag is an order
+		//for player 2's character, sent to the host like a tap on
+		//the enemy (never Hero.handle on the puppet hero)
+		if (CoopSession.puppetMode) {
+			if (enabled && lastTarget != null && Dungeon.hero.isAlive()) {
+				CoopSession.submitLocalInput("CELL", lastTarget.pos);
+			}
+			return;
+		}
 		if (enabled && Dungeon.hero.ready) {
 			if (Dungeon.hero.handle( lastTarget.pos )) {
 				Dungeon.hero.next();
@@ -213,6 +241,18 @@ public class AttackIndicator extends Tag {
 	}
 	
 	public static void updateState() {
+		if (instance == null) return;
 		instance.checkEnemies();
+	}
+
+	//multiplayer fork (coop33, W9): the "ready" this tag dims on. On
+	//the guest the puppet hero's ready flag never moves (the coop32
+	//spinner root cause), so it follows player 2's busy flag from
+	//the host's deltas instead, as BusyIndicator does
+	private static boolean coopReady() {
+		if (CoopSession.puppetMode) {
+			return Dungeon.hero.isAlive() && !CoopSession.guestBusy();
+		}
+		return Dungeon.hero.ready;
 	}
 }

@@ -142,7 +142,21 @@ public class Heap implements Bundlable {
 		} else if (sprite != null) {
 			sprite.view(this).place( pos );
 		}
-		
+
+		//multiplayer fork (coop33, W4): player 2's pickup (a successful
+		//item.doPickUp(Dungeon.hero, pos) followed by this call, run
+		//inside CoopSession.beginAllyAction/endAllyAction) logs the
+		//same line the hero's pickup does, credited to Player 2. The
+		//position check keeps other heap moves made during an ally
+		//action (NPC/vault scripts) from logging as pickups.
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.allyActing() && Dungeon.hero != null) {
+			com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly ally =
+					com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly.findAlly();
+			if (ally != null && ally.pos == pos) {
+				Hero.logPickUp( Dungeon.hero, item, true );
+			}
+		}
+
 		return item;
 	}
 	

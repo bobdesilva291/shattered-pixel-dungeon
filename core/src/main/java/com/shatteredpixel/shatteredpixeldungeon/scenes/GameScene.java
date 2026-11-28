@@ -576,6 +576,12 @@ public class GameScene extends PixelScene {
 		//CoopSession from update().
 		if (CoopSession.active) {
 			coopStatusButton = new StyledButton(Chrome.Type.GREY_BUTTON_TR, "Queue: you 0.00, partner 0.00", 9) {
+				{
+					//coop33 (W5b): a disabled button's pointer area
+					//lets the touch through to the map (PointerArea:
+					//BLOCK_WHEN_ACTIVE), where it became a cell order
+					hotArea.blockLevel = com.watabou.noosa.PointerArea.ALWAYS_BLOCK;
+				}
 				@Override
 				protected void onClick() {
 					//status display only: queues run on their own
@@ -586,6 +592,16 @@ public class GameScene extends PixelScene {
 			add(coopStatusButton);
 
 			coopClearButton = new StyledButton(Chrome.Type.GREY_BUTTON_TR, "X", 9) {
+				{
+					//coop33 (W5b): the "X increased my queue" bug. X
+					//was disabled whenever the slot was empty (only an
+					//in-flight action), and a disabled pointer area
+					//passes the touch through to the map below
+					//(PointerArea.BLOCK_WHEN_ACTIVE): the click became
+					//a tap on the cell under the button, i.e. a NEW
+					//queued order. Always swallow touches on X.
+					hotArea.blockLevel = com.watabou.noosa.PointerArea.ALWAYS_BLOCK;
+				}
 				@Override
 				protected void onClick() {
 					CoopSession.clearLocalQueue();
@@ -935,6 +951,10 @@ public class GameScene extends PixelScene {
 	
 	@Override
 	public synchronized void onPause() {
+		//multiplayer fork (coop33): the guest's run is a display built
+		//from host snapshots; saving it would overwrite the guest's own
+		//save slot with a puppet copy of the host's floor
+		if (CoopSession.puppetMode) return;
 		try {
 			if (!Dungeon.hero.ready) waitForActorThread(500, false);
 			Dungeon.saveAll();
@@ -1066,7 +1086,20 @@ public class GameScene extends PixelScene {
 			}
 		}
 
-		if (Dungeon.hero.ready && Dungeon.hero.paralysed == 0) {
+		//multiplayer fork (coop33, W9): on the guest the puppet hero's
+		//ready flag never moves (and GameScene.ready() never runs), so
+		//"ready" there is player 2's idle state from the host's busy
+		//flag: it breaks log lines and releases deferred tag layout
+		//the way the hero's input point does in vanilla
+		if (CoopSession.puppetMode) {
+			if (!CoopSession.guestBusy()) {
+				log.newLine();
+				if (tagDisappeared) {
+					tagDisappeared = false;
+					updateTags = true;
+				}
+			}
+		} else if (Dungeon.hero.ready && Dungeon.hero.paralysed == 0) {
 			log.newLine();
 		}
 
@@ -1994,16 +2027,14 @@ public class GameScene extends PixelScene {
 			//the lockstep pipeline and never applied directly. Tapping
 			//the partner's character does nothing (it switches control
 			//in local play, which the applier owns online).
+			//multiplayer fork (coop33, W3): the partner's cell is no longer
+			//refused. The owner directed that the players may walk through
+			//and share cells, so a tap there is an ordinary order (a move
+			//onto the cell, or the heap/terrain action on it). The partner
+			//is never the target: Hero.handle and PlayerAlly.handleCell
+			//skip the other player character in a session (see W1).
 			if (cell != null && CoopSession.active) {
-				PlayerAlly ally = PlayerAlly.findAlly();
-				int partnerPos = CoopSession.isGuest()
-						? (Dungeon.hero != null ? Dungeon.hero.pos : -1)
-						: (ally != null ? ally.pos : -1);
-				if (cell == partnerPos) {
-					CoopSession.notePartnerTap();
-				} else {
-					CoopSession.submitLocalInput("CELL", cell);
-				}
+				CoopSession.submitLocalInput("CELL", cell);
 				return;
 			}
 			//multiplayer fork (phase 2): single-driver input routing. While

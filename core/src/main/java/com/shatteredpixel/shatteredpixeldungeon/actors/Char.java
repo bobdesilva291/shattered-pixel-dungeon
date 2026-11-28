@@ -573,13 +573,35 @@ public abstract class Char extends Actor {
 						Badges.validateDeathFromFriendlyMagic();
 					}
 					Dungeon.fail( this );
-					GLog.n( Messages.capitalize(Messages.get(Char.class, "kill", name())) );
-					
+					if (CoopSession.active) {
+						//multiplayer fork (coop33, W4): name the player
+						GLog.n( Messages.capitalize(Messages.get(PlayerAlly.class, "coop_kill", name(), CoopSession.playerName(false))) );
+					} else {
+						GLog.n( Messages.capitalize(Messages.get(Char.class, "kill", name())) );
+					}
+
 				} else if (this == Dungeon.hero) {
-					GLog.i( Messages.capitalize(Messages.get(Char.class, "defeat", enemy.name())) );
+					if (CoopSession.active) {
+						//multiplayer fork (coop33, W4): name the player
+						GLog.i( Messages.capitalize(Messages.get(PlayerAlly.class, "coop_defeat", CoopSession.playerName(false), enemy.name())) );
+					} else {
+						GLog.i( Messages.capitalize(Messages.get(Char.class, "defeat", enemy.name())) );
+					}
 				}
 			}
-			
+
+			//multiplayer fork (coop33, W4): player 2's kills and death
+			//get the same log lines the hero's do, credited to Player 2.
+			//Not gated on the hero's FOV: player 2 may fight out of
+			//player 1's sight and the line is shared to both screens.
+			if (CoopSession.active && !enemy.isAlive()) {
+				if (this instanceof PlayerAlly && enemy != Dungeon.hero) {
+					GLog.i( Messages.capitalize(Messages.get(PlayerAlly.class, "coop_defeat", CoopSession.playerName(true), enemy.name())) );
+				} else if (enemy instanceof PlayerAlly && this != Dungeon.hero) {
+					GLog.n( Messages.capitalize(Messages.get(PlayerAlly.class, "coop_kill", name(), CoopSession.playerName(true))) );
+				}
+			}
+
 			return true;
 			
 		} else if (!Char.hasProp(enemy, Property.OBJECT)) {
@@ -1245,6 +1267,13 @@ public abstract class Char extends Actor {
 		buffs.add( buff );
 		if (Actor.chars().contains(this)) Actor.add( buff );
 
+		//multiplayer fork (coop33, W4): player 2's character gets the
+		//hero's status lines ("You are bleeding!"), credited to it
+		if (CoopSession.active && this instanceof PlayerAlly && sprite != null) {
+			String heroMsg = buff.heroMessage();
+			if (heroMsg != null) GLog.w( CoopSession.attributed( true, heroMsg ) );
+		}
+
 		if (sprite != null && sprite.alive && buff.announced) {
 			switch (buff.type) {
 				case POSITIVE:
@@ -1272,6 +1301,15 @@ public abstract class Char extends Actor {
 		return true;
 	}
 	
+	//multiplayer fork (coop33, W11): co-op guest only. Lists a buff on a
+	//puppet character for display (HUD icons) with none of add()'s side
+	//effects: the host already forwarded the status text, log line and
+	//sprite state, and puppets never act.
+	public synchronized void coopPuppetAddBuff( Buff buff ) {
+		buff.target = this;
+		buffs.add( buff );
+	}
+
 	public synchronized void remove( Class<? extends Buff> buffClass ) {
 		for (Buff buff : buffs( buffClass )) {
 			remove( buff );

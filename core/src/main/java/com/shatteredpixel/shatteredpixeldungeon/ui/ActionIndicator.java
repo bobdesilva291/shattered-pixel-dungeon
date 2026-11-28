@@ -123,7 +123,12 @@ public class ActionIndicator extends Tag {
 				needsRefresh = false;
 			}
 
-			if (!Dungeon.hero.ready) {
+			//multiplayer fork (coop33, W9): on the guest the puppet
+			//hero's ready flag never moves; dim on player 2's busy
+			//flag instead, as BusyIndicator does (coop32)
+			boolean coopReady = CoopSession.puppetMode
+					? !CoopSession.guestBusy() : Dungeon.hero.ready;
+			if (!coopReady) {
 				if (primaryVis != null) primaryVis.alpha(0.5f);
 				if (secondVis != null) secondVis.alpha(0.5f);
 			} else {
@@ -147,10 +152,28 @@ public class ActionIndicator extends Tag {
 	@Override
 	protected void onClick() {
 		super.onClick();
-		if (action != null && Dungeon.hero.ready) {
-			//multiplayer fork: activated abilities execute outside
-			//the actor step structure; blocked in online sessions
-			if (CoopSession.blockAbilityUse()) return;
+		if (action != null && (Dungeon.hero.ready || CoopSession.inputOpenInAnyHeroState())) {
+			//multiplayer fork (coop33, W10): in a session a fitted
+			//activation becomes a hero order, run at the hero's input
+			//point (see CoopSession.submitHeroAbility; the guest keeps
+			//blocking there). Actions that manipulate actor time or
+			//are item use stay blocked (CoopSession.blockAbilityUse).
+			if (CoopSession.active) {
+				final Action a = action;
+				if (a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Berserk
+						|| a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Momentum
+						|| a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation
+						|| a instanceof com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger) {
+					CoopSession.submitHeroAbility(() -> {
+						//the indicator may have moved on while the
+						//order waited (buff detached, stacks spent)
+						if (ActionIndicator.action == a) a.doAction();
+					});
+				} else {
+					CoopSession.blockAbilityUse();
+				}
+				return;
+			}
 			action.doAction();
 		}
 	}

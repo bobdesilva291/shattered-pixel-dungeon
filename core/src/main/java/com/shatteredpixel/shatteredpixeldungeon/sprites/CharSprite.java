@@ -157,7 +157,11 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 		turnTo( ch.pos, Random.Int( Dungeon.level.length() ) );
 		renderShadow = true;
 		
-		if (ch != Dungeon.hero) {
+		//multiplayer fork (coop33, W6): on the guest the hero is player
+		//1's puppet, so it gets the same bar the host shows over player
+		//2 (HP/HT arrive with the heroState delta). puppetMode is only
+		//ever true on a co-op guest, so offline and the host are vanilla.
+		if (ch != Dungeon.hero || CoopSession.puppetMode) {
 			if (health == null) {
 				health = new CharHealthIndicator(ch);
 			} else {
@@ -280,6 +284,18 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 		CoopSession.noteSpriteAttack( ch, cell, false );
 	}
 	
+	//coop33 run 4 (F2): whether a launched attack animation is still
+	//running on this sprite (still the current animation, not yet
+	//finished, sprite still in the scene). False once it completed, was
+	//replaced by another animation (which never fires completion), or
+	//the sprite left the scene: the session's swing park uses this to
+	//tell a live swing from a stale flag. Unsynchronized read on the
+	//actor thread: a benign race (the completion that ends the swing
+	//also releases the park). Read-only; no effect outside a session.
+	public boolean attackAnimating() {
+		return attack != null && curAnim == attack && !finished && parent != null;
+	}
+
 	public void operate( int cell ) {
 		operate( cell, null );
 	}

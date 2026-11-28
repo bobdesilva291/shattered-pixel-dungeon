@@ -122,6 +122,10 @@ public class DM100 extends Mob {
 				sprite.zap( enemy.pos );
 				return false;
 			} else {
+				//multiplayer fork (coop33, W9): an unseen lightning zap plays no animation
+				//on the host, so forward the event for the co-op guest
+				//(notification only; no-op outside a host session)
+				com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.noteSpriteAttack( this, enemy.pos, true );
 				return true;
 			}
 		}

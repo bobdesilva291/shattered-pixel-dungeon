@@ -141,6 +141,10 @@ public class Eye extends Mob {
 				sprite.zap( beam.collisionPos );
 				return false;
 			} else {
+				//multiplayer fork (coop33, W9): an unseen death gaze plays no animation
+				//on the host, so forward the event for the co-op guest
+				//(notification only; no-op outside a host session)
+				com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.noteSpriteAttack( this, beam.collisionPos, true );
 				sprite.idle();
 				deathGaze();
 				return true;

@@ -56,6 +56,9 @@ public class CoopNet {
 	public static CoopNet connect(String host, int port, Listener listener) throws IOException {
 		Socket socket = new Socket(host, port);
 		socket.setTcpNoDelay(true);
+		//coop33 (W8): OS-level keepalive, so a dead peer link is eventually
+		//noticed even without a FIN
+		socket.setKeepAlive(true);
 		CoopNet net = new CoopNet(socket, listener);
 
 		Thread reader = new Thread(() -> {
@@ -64,7 +67,15 @@ public class CoopNet {
 						socket.getInputStream(), StandardCharsets.UTF_8));
 				String line;
 				while ((line = in.readLine()) != null) {
-					listener.onLine(line);
+					//coop33 (W8): a malformed or unexpected message
+					//must never kill this thread with an uncaught
+					//exception (fatal to the whole app on Android):
+					//drop the line and keep reading
+					try {
+						listener.onLine(line);
+					} catch (RuntimeException e) {
+						//ignored: one bad line is not a disconnect
+					}
 				}
 			} catch (IOException ignored) {
 				//a failed read is a disconnect, handled below

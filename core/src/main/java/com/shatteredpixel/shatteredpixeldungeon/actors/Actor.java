@@ -292,19 +292,51 @@ public abstract class Actor implements Bundlable {
 			//Strictly inert when puppetMode is false, which is always
 			//the case outside a guest session.
 			if (CoopSession.puppetMode) {
+				//coop33 (W8): GameScene.destroy interrupts this thread
+				//and then waits on it for the "processing finished"
+				//notify that vanilla's idle path sends. The old gate
+				//swallowed the interrupt and went straight back to
+				//sleeping, so it never notified: every guest scene
+				//teardown (each floor change, and the return to the
+				//title when the host leaves) stalled 4.5 s in
+				//waitForActorThread, and once the title screen
+				//cleared puppetMode this thread fell out of the gate
+				//into the vanilla scheduler and started acting the
+				//guest's stale puppet actors with no game scene
+				//(sprite/emote code dereferencing a destroyed scene:
+				//the crash when the host closes their game). Now an
+				//interrupt, or the flag clearing, parks the thread
+				//exactly like vanilla's idle path: notify, then wait
+				//until a game scene's update loop wakes it again.
+				boolean stopRequested = false;
 				while (CoopSession.puppetMode && keepActorThreadAlive) {
 					try {
 						Thread.sleep( 100 );
 					} catch (InterruptedException e) {
-						//nothing interrupts this thread, and the
-						//interrupt flag is deliberately not restored:
-						//with it set, every later sleep would throw
-						//at once and the wait would spin
+						//the interrupt flag is consumed here on
+						//purpose: it is answered by the park below
+						stopRequested = true;
 						break;
 					}
 				}
 				if (!keepActorThreadAlive) {
 					break;
+				}
+				if (stopRequested || !CoopSession.puppetMode) {
+					synchronized (Thread.currentThread()) {
+						current = null;
+						//signals to the gamescene that actor
+						//processing is finished for now
+						Thread.currentThread().notify();
+						try {
+							Thread.currentThread().wait();
+						} catch (InterruptedException e) {
+							//a second teardown while parked: answer
+							//it at once as well
+							Thread.currentThread().notify();
+						}
+					}
+					interrupted = false;
 				}
 				continue;
 			}

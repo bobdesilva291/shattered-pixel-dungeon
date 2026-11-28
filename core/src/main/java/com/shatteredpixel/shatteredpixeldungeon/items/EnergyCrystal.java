@@ -63,7 +63,8 @@ public class EnergyCrystal extends Item {
 		//TODO track energy collected maybe? We do already track recipes crafted though..
 
 		GameScene.pickUp( this, pos );
-		hero.sprite.showStatusWithIcon( 0x44CCFF, Integer.toString(quantity), FloatingText.ENERGY );
+		//multiplayer fork (coop33, W4): over player 2 when it picked this up
+		com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.pickupChar(hero).sprite.showStatusWithIcon( 0x44CCFF, Integer.toString(quantity), FloatingText.ENERGY );
 		hero.spendAndNextOutsideAction( pickupDelay() );
 
 		Sample.INSTANCE.play( Assets.Sounds.ITEM );

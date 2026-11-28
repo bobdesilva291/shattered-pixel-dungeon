@@ -120,7 +120,10 @@ public class Dewdrop extends Item {
 			}
 
 		} else if (!force) {
-			GLog.i( Messages.get(Dewdrop.class, "already_full") );
+			//multiplayer fork (coop33, W4): the health checked is player 1's
+			GLog.i( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.active
+					? com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.attributed( false, Messages.get(Dewdrop.class, "already_full") )
+					: Messages.get(Dewdrop.class, "already_full") );
 			return false;
 		}
 

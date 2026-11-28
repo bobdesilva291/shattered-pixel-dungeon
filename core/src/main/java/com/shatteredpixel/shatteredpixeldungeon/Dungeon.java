@@ -43,6 +43,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Blacksmith;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Ghost;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Imp;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Wandmaker;
 import com.shatteredpixel.shatteredpixeldungeon.items.Amulet;
 import com.shatteredpixel.shatteredpixeldungeon.items.Generator;
@@ -620,6 +621,8 @@ public class Dungeon {
 	private static final String GENERATED_LEVELS    = "generated_levels";
 	private static final String GOLD		= "gold";
 	private static final String ENERGY		= "energy";
+	//multiplayer fork (coop33 run 4, F3)
+	private static final String COOP_P2_DEAD	= "coop_p2_dead";
 	private static final String DROPPED     = "dropped%d";
 	private static final String PORTED      = "ported%d";
 	private static final String LEVEL		= "level";
@@ -647,6 +650,13 @@ public class Dungeon {
 
 			bundle.put( GOLD, gold );
 			bundle.put( ENERGY, energy );
+
+			//multiplayer fork (coop33 run 4, F3): player 2's death latch
+			//belongs to the run. Written only when set, so every save
+			//without a player 2 death is exactly as before.
+			if (PlayerAlly.deathLatched()) {
+				bundle.put( COOP_P2_DEAD, true );
+			}
 
 			for (int d : droppedItems.keyArray()) {
 				bundle.put(Messages.format(DROPPED, d), droppedItems.get(d));
@@ -816,7 +826,18 @@ public class Dungeon {
 		}
 		
 		Notes.restoreFromBundle( bundle );
-		
+
+		//multiplayer fork (coop33, W11 save hosting; run 4 F3): the "player
+		//2 died" latch is a process static that only Dungeon.init cleared.
+		//A host loading a save from another run after player 2 died earlier
+		//in this process got no player 2 at all (spawnIfNeeded bails). The
+		//latch is now saved with the run (saveGame), so a session load
+		//takes the save's own value: a save made after player 2 died keeps
+		//them dead, any other save starts with them alive. Saves written
+		//before run 4 carry no key and load as alive. Session-only, so
+		//offline loading is unchanged.
+		if (CoopSession.active) PlayerAlly.restoreDeathLatch( bundle.getBoolean( COOP_P2_DEAD ) );
+
 		hero = null;
 		hero = (Hero)bundle.get( HERO );
 		
@@ -1075,7 +1096,11 @@ public class Dungeon {
 
 		if (chars) {
 			for (Char c : Actor.chars()) {
-				if (vis[c.pos]) {
+				//multiplayer fork (coop33, W3): in a co-op session the two
+				//player characters path through each other (owner-directed
+				//co-occupancy; CoopSession.playersPassThrough is false
+				//offline and for every other pair)
+				if (vis[c.pos] && !CoopSession.playersPassThrough(ch, c)) {
 					passable[c.pos] = false;
 				}
 			}

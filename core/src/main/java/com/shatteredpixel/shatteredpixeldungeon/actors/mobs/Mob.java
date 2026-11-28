@@ -21,6 +21,8 @@
 
 package com.shatteredpixel.shatteredpixeldungeon.actors.mobs;
 
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
+
 import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Badges;
 import com.shatteredpixel.shatteredpixeldungeon.Challenges;
@@ -581,7 +583,11 @@ public abstract class Mob extends Char {
 		if (Char.hasProp(this, Char.Property.LARGE) && !Dungeon.level.openSpace[cell]){
 			return false;
 		}
-		if (Actor.findChar(cell) != null){
+		//multiplayer fork (coop33, W3): exactly Actor.findChar offline;
+		//in a session player 2's character ignores the hero (owner-
+		//directed player co-occupancy). No other mob is affected:
+		//playersPassThrough is false for every non-player pair.
+		if (CoopSession.blockingCharAt(this, cell) != null){
 			return false;
 		}
 

@@ -195,6 +195,10 @@ public class Goo extends Mob {
 					sprite.attack(enemy.pos);
 				}
 			} else {
+				//multiplayer fork (coop33, W9): an unseen attack (pumped or plain) plays no animation
+				//on the host, so forward the event for the co-op guest
+				//(notification only; no-op outside a host session)
+				com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.noteSpriteAttack( this, enemy.pos, false );
 				if (pumpedUp >= 2){
 					((GooSprite)sprite).triggerEmitters();
 				}

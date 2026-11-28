@@ -322,6 +322,9 @@ public class TitleScene extends PixelScene {
 		//multiplayer fork (phase 3): arriving at the title screen after
 		//a run ends any online session that run belonged to
 		CoopSession.onTitleScene();
+		//coop33 (W8): a guest thrown out of a session by the host
+		//closing (or the connection dropping) learns why here
+		CoopSession.showPendingNotice(this);
 	}
 
 	private float uiAlpha;

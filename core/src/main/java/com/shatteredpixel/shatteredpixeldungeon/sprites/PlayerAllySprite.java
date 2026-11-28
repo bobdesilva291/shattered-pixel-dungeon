@@ -64,8 +64,50 @@ public class PlayerAllySprite extends MobSprite {
 
 	//re-applies the current appearance, e.g. right after player 2 picks a class
 	public void refreshAppearance() {
+		//coop33 (W7, the startup sprite dump): Image.texture() resets
+		//the frame to the WHOLE texture (RectF 0,0,1,1), and
+		//updateArmor() only builds new Animation objects, it never
+		//plays one. So after every refresh (link() on each scene
+		//build: game open, floor change, save load, snapshot load;
+		//and the class pick) this sprite drew its entire class
+		//spritesheet, a grid of hero frames, until the old idle
+		//animation (1 frame per second) next advanced a frame and
+		//set a real one: the ~1 second "grid of hero sprites".
+		//Fix: carry the running animation over onto the new objects
+		//WITHOUT restarting it (same frame index, timer, finished
+		//flag) and set its current frame right away. Not restarting
+		//matters: replaying a finished attack (attack(cell, callback)
+		//leaves curAnim == attack, finished) would fire onComplete a
+		//second time -> a duplicate ch.onAttackComplete() on the host.
+		Animation prev = curAnim;
+		int which = 0;
+		if (prev != null) {
+			if (prev == run) which = 1;
+			else if (prev == attack) which = 2;
+			else if (prev == zap) which = 3;
+			else if (prev == operate) which = 4;
+			else if (prev == die) which = 5;
+		}
 		texture( allySpritesheet() );
 		updateArmor();
+		Animation next;
+		switch (which) {
+			case 1: next = run; break;
+			case 2: next = attack; break;
+			case 3: next = zap; break;
+			case 4: next = operate; break;
+			case 5: next = die; break;
+			default: next = idle; break;
+		}
+		if (prev == null || which == 0) {
+			//nothing (or idle) was running: plain idle, frame set by play()
+			play( idle, true );
+		} else {
+			curAnim = next;
+			if (curFrame >= next.frames.length) curFrame = next.frames.length - 1;
+			if (curFrame < 0) curFrame = 0;
+			frame( next.frames[curFrame] );
+		}
 	}
 
 	public void updateArmor() {

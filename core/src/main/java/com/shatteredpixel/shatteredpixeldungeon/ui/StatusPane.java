@@ -26,6 +26,9 @@ import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.SPDAction;
 import com.shatteredpixel.shatteredpixeldungeon.Statistics;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
+import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.effects.CircleArc;
 import com.shatteredpixel.shatteredpixeldungeon.effects.Speck;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
@@ -201,7 +204,7 @@ public class StatusPane extends Component {
 		level.hardlight( 0xFFFFAA );
 		add( level );
 
-		buffs = new BuffIndicator( Dungeon.hero, large );
+		buffs = new BuffIndicator( hudChar(), large );
 		add( buffs );
 
 		busy = new BusyIndicator();
@@ -324,12 +327,16 @@ public class StatusPane extends Component {
 	public void update() {
 		super.update();
 		
-		int health = Dungeon.hero.HP;
-		int shield = Dungeon.hero.shielding();
-		int incomingDOT = Dungeon.hero.incomingDOT();
-		int max = Dungeon.hero.HT;
+		//multiplayer fork (coop33, W11): on the co-op guest the bar is
+		//player 2's own character (hudChar); player 1's health shows
+		//over the hero puppet's sprite instead (W6)
+		Char hudCh = hudChar();
+		int health = hudCh.HP;
+		int shield = hudCh.shielding();
+		int incomingDOT = hudCh.incomingDOT();
+		int max = Math.max(1, hudCh.HT);
 
-		if (!Dungeon.hero.isAlive()) {
+		if (!hudCh.isAlive()) {
 			avatar.tint(0x000000, 0.5f);
 		} else if ((health/(float)max) < 0.334f) {
 			warning += Game.elapsed * 5f *(0.4f - (health/(float)max));
@@ -413,6 +420,17 @@ public class StatusPane extends Component {
 		}
 
 		counter.setSweep((1f - Actor.now()%1f)%1f);
+	}
+
+	//multiplayer fork (coop33, W11): whose HP and buffs the HUD shows.
+	//The hero everywhere except the co-op guest, where it is player
+	//2's own character (the hero there is player 1's puppet).
+	private static Char hudChar(){
+		if (CoopSession.puppetMode) {
+			PlayerAlly ally = PlayerAlly.findAlly();
+			if (ally != null) return ally;
+		}
+		return Dungeon.hero;
 	}
 
 	public void updateAvatar(){
