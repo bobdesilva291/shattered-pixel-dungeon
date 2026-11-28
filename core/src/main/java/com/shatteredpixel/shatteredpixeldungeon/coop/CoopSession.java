@@ -707,6 +707,31 @@ public class CoopSession {
 		}
 	}
 
+	//coop31: whether the local tap selector must accept input in
+	//every hero state. Vanilla (and every build through coop30)
+	//accepts a tap only while Hero.ready is true, i.e. while the
+	//hero is parked at his own input point. In a session that is
+	//the wrong test on the host: a session tap never acts
+	//directly, it goes through hostRouteInput, which handles both
+	//an idle hero (slot) and a hero mid-action (direct replace).
+	//And there are reachable states where player 1 has nothing
+	//queued or in flight (so the metronome waits on HIS input)
+	//while Hero.ready is false, because the actor thread parked
+	//on player 2's character before the hero reached his input
+	//point again: after a fed WAIT (rest() calls busy()), after a
+	//render-thread cancel or an interrupt nulls curAction while
+	//the ally is scheduled earlier, after paralysis, and in
+	//coop30, after every INPUT_YIELD. In each, a ready-gated
+	//selector rejects every host tap and the session is wedged
+	//for good: the coop30 "can't queue anything for player 1"
+	//freeze. The guest already bypasses the ready gate (its
+	//allyControlled() is always true), so this makes the host
+	//symmetric with it. Read by CellSelector.select and
+	//GameScene's selector enabling.
+	public static boolean inputOpenInAnyHeroState() {
+		return active;
+	}
+
 	//host only: route one input for one character, the single path
 	//both players' inputs take. If the character has an action in
 	//flight, the input replaces that action directly, the phase 2
@@ -797,10 +822,11 @@ public class CoopSession {
 	//isn't ready to start (see heroInputPoint).
 	public static final int INPUT_FED = 0;
 	public static final int INPUT_PARK = 2;
-	//no order of our own, but the partner's slotted order can
-	//only be fed at their input point: yield a tick so the
-	//scheduler reaches them instead of parking on us (coop30)
-	public static final int INPUT_YIELD = 3;
+	//(coop30's INPUT_YIELD was removed in coop31: it could only
+	//fire when the partner's feed was gate-blocked, so it never
+	//released anything, and its busy() left Hero.ready false,
+	//which closed every host input path: the permanent coop30
+	//freeze. See CLAUDE-FREEZE-REPORT.md.)
 
 	//takes a character's slot: the slotted order, and the slot is
 	//empty afterwards. The readout's slot totals are recomputed
@@ -879,23 +905,16 @@ public class CoopSession {
 		if (!active || hero == null) return INPUT_PARK;
 		synchronized (queueLock) {
 			if (slotHero == null) {
-				//coop30: the partner's order is slotted and can
-				//only be fed at the partner's own input point.
-				//Parking here sleeps the actor thread on the
-				//hero, and the scheduler re-picks the hero first
-				//on every wake (ties go to the hero), so the
-				//partner's input point is never reached and the
-				//queued order starves until the hero queues
-				//something himself: the coop29 freeze, caught by
-				//the coop30diag trace. Yield instead (the caller
-				//lets a tick pass, the phase 2 hold's idiom),
-				//which moves the hero's counter past the
-				//partner's so the partner is picked and fed.
-				PlayerAlly ally = PlayerAlly.findAlly();
-				if (slotAlly != null && ally != null && ally.isAlive()) {
-					diag("HIP YIELD | " + diagState());
-					return INPUT_YIELD;
-				}
+				//nothing queued for player 1: park. If player 2
+				//has an order slotted it waits too: it can only
+				//start while player 1 is committed (the metronome
+				//rule), and player 1's own next input is what
+				//commits him and wakes us. Host taps are accepted
+				//in every hero state during a session (coop31:
+				//CellSelector.select and GameScene's selector
+				//enabling consult inputOpenInAnyHeroState), so
+				//that input can always arrive, even when the
+				//thread parks on the ally with Hero.ready false.
 				diag("HIP PARK noslot | " + diagState());
 				return INPUT_PARK;
 			}
@@ -918,6 +937,7 @@ public class CoopSession {
 			//like a fizzled tap in vanilla (COOPDIAG: logged
 			//because a fizzle fed the coop29 freeze's setup)
 			diag("HIP FED NOACTION " + o.kind + ":" + o.cell + " | " + diagState());
+			noteFedFizzle(true);
 		}
 		return INPUT_FED;
 	}
@@ -931,15 +951,8 @@ public class CoopSession {
 		if (!active || ally == null) return INPUT_PARK;
 		synchronized (queueLock) {
 			if (slotAlly == null) {
-				//coop30: the hero's yield, mirrored (see
-				//heroInputPoint): his slotted order feeds only
-				//at his input point, so don't park on the ally
-				//while it is pending.
-				Hero hero = Dungeon.hero;
-				if (slotHero != null && hero != null && hero.isAlive()) {
-					diag("AIP YIELD | " + diagState());
-					return INPUT_YIELD;
-				}
+				//nothing queued for player 2: park (the mirror of
+				//heroInputPoint's no-slot case)
 				diag("AIP PARK noslot | " + diagState());
 				return INPUT_PARK;
 			}
@@ -956,7 +969,26 @@ public class CoopSession {
 			return INPUT_FED;
 		}
 		//a fizzled order parks, like the hero's fizzled tap
-		return ally.handleCell(o.cell) ? INPUT_FED : INPUT_PARK;
+		if (ally.handleCell(o.cell)) return INPUT_FED;
+		noteFedFizzle(false);
+		return INPUT_PARK;
+	}
+
+	//coop31: a fed order that ended on its first step without
+	//moving (vanilla: an unreachable target, a path the engine
+	//rejects, a blocked first step). The order is consumed exactly
+	//as a fizzled tap is in local play, so that player now has
+	//nothing queued and, by the metronome rule, the world waits
+	//for them. Before coop31 that wait was silent, and a fizzle
+	//looked exactly like a freeze. Say it, on both screens (GLog
+	//output is forwarded to the guest), naming whose input the
+	//world is now waiting on. Actor thread only.
+	public static void noteFedFizzle(boolean heroSide) {
+		if (!active) return;
+		diag((heroSide ? "HIP" : "AIP") + " FIZZLE | " + diagState());
+		GLog.w((heroSide ? "Player 1" : "Player 2")
+				+ "'s order couldn't start. Waiting for "
+				+ (heroSide ? "Player 1" : "Player 2") + " to queue again.");
 	}
 
 	//***

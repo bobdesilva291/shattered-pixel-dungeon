@@ -1102,7 +1102,10 @@ public class GameScene extends PixelScene {
 
 		//also enable input while player 2's character is the controlled one,
 		//even mid-order, so new orders can replace the in-progress one
-		cellSelector.enable(Dungeon.hero.ready || PlayerAlly.allyControlled());
+		//multiplayer fork (coop31): and in every hero state during an
+		//online session (see CoopSession.inputOpenInAnyHeroState)
+		cellSelector.enable(Dungeon.hero.ready || PlayerAlly.allyControlled()
+				|| CoopSession.inputOpenInAnyHeroState());
 
 		if (!toDestroy.isEmpty()) {
 			for (Gizmo g : toDestroy) {
@@ -1785,7 +1788,8 @@ public class GameScene extends PixelScene {
 			cellSelector.listener.onSelect(null);
 		}
 		cellSelector.listener = listener;
-		cellSelector.enabled = Dungeon.hero.ready;
+		//multiplayer fork (coop31): see CoopSession.inputOpenInAnyHeroState
+		cellSelector.enabled = Dungeon.hero.ready || CoopSession.inputOpenInAnyHeroState();
 		if (scene != null) {
 			scene.prompt(listener.prompt());
 		}

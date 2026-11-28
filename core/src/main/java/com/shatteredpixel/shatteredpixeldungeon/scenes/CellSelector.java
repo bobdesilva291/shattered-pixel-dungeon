@@ -153,8 +153,16 @@ public class CellSelector extends ScrollArea {
 	
 	public void select( int cell, int button ) {
 		//input is also accepted while player 2's character is the controlled one,
-		//even mid-order, so new orders can replace the in-progress one
-		if (enabled && (Dungeon.hero.ready || PlayerAlly.allyControlled()) && !GameScene.interfaceBlockingHero()
+		//even mid-order, so new orders can replace the in-progress one.
+		//multiplayer fork (coop31): and in an online session on either
+		//side, in every hero state: a session tap is always routed
+		//(CoopSession.hostRouteInput), never applied directly, and a
+		//ready-gated host selector could be closed in exactly the
+		//states where player 1's tap is the only release (see
+		//CoopSession.inputOpenInAnyHeroState)
+		if (enabled && (Dungeon.hero.ready || PlayerAlly.allyControlled()
+					|| CoopSession.inputOpenInAnyHeroState())
+				&& !GameScene.interfaceBlockingHero()
 				&& listener != null && cell != -1) {
 
 			switch (button){

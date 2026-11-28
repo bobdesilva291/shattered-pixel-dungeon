@@ -448,6 +448,12 @@ public class PlayerAlly extends DirectableAlly {
 						//unreachable or the only path ran through
 						//the hero's body (every 1-wide corridor).
 						targetEnemy = null;
+						if (fedFromQueue) {
+							//coop31: the order fed in this very
+							//call never started: say so (see
+							//CoopSession.noteFedFizzle)
+							CoopSession.noteFedFizzle(false);
+						}
 						spend(TICK);
 						return true;
 					}
@@ -477,6 +483,10 @@ public class PlayerAlly extends DirectableAlly {
 					} else {
 						//path is blocked or the target is unreachable, drop the order
 						targetCell = -1;
+						if (fedFromQueue) {
+							//coop31: fed this call, never started
+							CoopSession.noteFedFizzle(false);
+						}
 						spend(TICK);
 						return true;
 					}
@@ -493,14 +503,6 @@ public class PlayerAlly extends DirectableAlly {
 					if (hasOrders()) {
 						continue;
 					}
-					return true;
-				}
-				if (input == CoopSession.INPUT_YIELD) {
-					//coop30: the hero's yield, mirrored (see
-					//CoopSession.heroInputPoint): let a tick pass
-					//so the scheduler reaches the hero's input
-					//point and feeds his slotted order.
-					spend(TICK);
 					return true;
 				}
 				//park like the controlled ally does, until input

@@ -947,8 +947,21 @@ public class Hero extends Char {
 					//spent its time inside the feed and leaves
 					//curAction null, so it takes the normal tail.)
 					if (curAction != null) {
+						HeroAction fed = curAction;
 						boolean result = actCurrentAction();
 						if (curAction == null) {
+							//coop31: a fed move/attack that ended on
+							//its first step with no time spent never
+							//started (getCloser failed and actMove /
+							//actAttack readied the hero). Vanilla
+							//consumes such a tap silently; here it
+							//is the reason the world is now waiting,
+							//so make it visible.
+							if (cooldown() <= 0
+									&& (fed instanceof HeroAction.Move
+										|| fed instanceof HeroAction.Attack)) {
+								CoopSession.noteFedFizzle( true );
+							}
 							//the fed action completed within this
 							//one call (e.g. picking up an item the
 							//hero was already standing on): release
@@ -960,15 +973,6 @@ public class Hero extends Char {
 						}
 						return result;
 					}
-				} else if (input == CoopSession.INPUT_YIELD) {
-					//coop30: no order of ours, but the partner's
-					//slotted order can only be fed at their input
-					//point, which the scheduler cannot reach while
-					//we park (it re-picks us first on ties). Let a
-					//tick pass instead, the phase 2 hold's idiom,
-					//so the partner is picked and fed.
-					busy();
-					spendAndNext( TICK );
 				} else {
 					ready();
 				}
@@ -1046,6 +1050,14 @@ public class Hero extends Char {
 		ready = false;
 
 		boolean actResult;
+
+		//multiplayer fork (coop31): read the action once. In a
+		//session, host routing may replace curAction from the
+		//render thread at any moment (Hero.handle, the documented
+		//mid-action replace); re-reading the field between the
+		//instanceof test and the cast could pair one action's
+		//type test with another action's cast.
+		HeroAction curAction = this.curAction;
 
 		if (curAction instanceof HeroAction.Move) {
 			actResult = actMove( (HeroAction.Move)curAction );
@@ -1975,8 +1987,28 @@ public class Hero extends Char {
 	}
 	
 	private boolean walkingToVisibleTrapInFog = false;
-	
+
+	//multiplayer fork (coop31): the action whose steps last called
+	//getCloser in an online session. A getCloser call made for a
+	//different action object is that action's first path step, so
+	//the leftover path it finds belongs to a dead action (see the
+	//path check below). Keyed on the action object rather than a
+	//flag set in handle(): an action whose first step never paths
+	//(an adjacent attack, an interact in reach) cannot leave a
+	//stale "fresh" mark for some later action to consume, and a
+	//resumed action (resume() restores lastAction) is not fresh.
+	private HeroAction sessionPathedAction = null;
+
 	private boolean getCloser( final int target ) {
+
+		boolean freshTarget = false;
+		if (CoopSession.active) {
+			//read once: host routing may replace curAction from the
+			//render thread (see actCurrentAction)
+			HeroAction acting = curAction;
+			freshTarget = acting != null && acting != sessionPathedAction;
+			sessionPathedAction = acting;
+		}
 
 		if (target == pos)
 			return false;
@@ -2029,7 +2061,22 @@ public class Hero extends Char {
 				}
 
 				PathFinder.Path newpath = Dungeon.findPath(this, target, passable, fieldOfView, true);
-				if (newpath != null && path != null && newpath.size() > 2*path.size()){
+				//vanilla rejects a new path more than twice as long as
+				//the remaining old one (a walk whose route got blocked
+				//stops instead of taking a long detour). The old path
+				//is never cleared when an action ends early, so after
+				//an interrupted walk (one cell short: path = [dst])
+				//the FIRST tap toward anything 3+ cells away is
+				//rejected too, and the hero just stands there. Locally
+				//that costs a re-tap in frozen time. In an online
+				//session the tap was a fed order: it is consumed, the
+				//player is uncommitted, and the partner's queued order
+				//waits (the traced coop30diag freeze: hero at 594
+				//after an interrupt one short of 595, fed 590, no
+				//step). A fresh order's first step therefore ignores
+				//the stale path; re-paths within one order keep the
+				//vanilla rule. Pathing only: no time cost changes.
+				if (newpath != null && path != null && !freshTarget && newpath.size() > 2*path.size()){
 					path = null;
 				} else {
 					path = newpath;

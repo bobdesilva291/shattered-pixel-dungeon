@@ -746,6 +746,18 @@ public class Toolbar extends Component {
 		if (!Dungeon.hero.isAlive()) {
 			btnInventory.enable(true);
 		}
+
+		//multiplayer fork (coop31): in an online session the wait
+		//button (and the WAIT key, which routes through it) only
+		//submits an order, so it stays usable in every hero state,
+		//like the tap selector (see CoopSession
+		//.inputOpenInAnyHeroState). Otherwise a fed WAIT, which
+		//leaves Hero.ready false while the thread parks on player
+		//2's character, greys out the very button player 1 would
+		//press next.
+		if (CoopSession.inputOpenInAnyHeroState() && Dungeon.hero.isAlive()) {
+			btnWait.enable(true);
+		}
 	}
 
 	public void alpha( float value ){
