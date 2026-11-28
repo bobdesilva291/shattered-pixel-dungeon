@@ -105,11 +105,26 @@ public enum Sample {
 		return play( id, volume, volume, pitch );
 	}
 	
+	//multiplayer fork: an optional observer for every sound that
+	//actually plays. The co-op session uses it on the host to
+	//forward the game's soundscape to the guest. Null in normal
+	//play, and the engine itself knows nothing about sessions.
+	public interface PlayListener {
+		void onPlay( Object id );
+	}
+
+	public static PlayListener playListener = null;
+
 	public synchronized long play( Object id, float leftVolume, float rightVolume, float pitch ) {
 		float volume = Math.max(leftVolume, rightVolume);
 		float pan = rightVolume - leftVolume;
 		if (enabled && ids.containsKey( id )) {
-			return ids.get(id).play( globalVolume*volume, pitch, pan );
+			long result = ids.get(id).play( globalVolume*volume, pitch, pan );
+			PlayListener listener = playListener;
+			if (listener != null) {
+				listener.onPlay( id );
+			}
+			return result;
 		} else {
 			return -1;
 		}

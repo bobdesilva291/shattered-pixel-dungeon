@@ -47,6 +47,7 @@ import com.shatteredpixel.shatteredpixeldungeon.ui.QuickSlotButton;
 import com.shatteredpixel.shatteredpixeldungeon.ui.Toolbar;
 import com.shatteredpixel.shatteredpixeldungeon.utils.GLog;
 import com.watabou.noosa.Game;
+import com.watabou.noosa.audio.Sample;
 import com.watabou.utils.Bundle;
 import com.watabou.utils.Callback;
 import com.watabou.utils.PathFinder;
@@ -267,6 +268,7 @@ public class CoopSession {
 		listener = null;
 		stopDeltaThread();
 		detachLogListener();
+		Sample.playListener = null;
 		resetQueueState();
 		resetSyncState();
 		//puppetMode is deliberately NOT cleared here: if the guest
@@ -471,7 +473,7 @@ public class CoopSession {
 				if (role != Role.HOST) return;
 				synchronized (queueLock) {
 					pendingAlly = null;
-					liveAlly = null;
+					if (frozen) liveAlly = null;
 					recomputePendingTicksLocked();
 				}
 				break;
@@ -532,6 +534,7 @@ public class CoopSession {
 			started = true;
 			sendStart();
 			attachLogListener();
+			Sample.playListener = CoopSession::onSamplePlay;
 			startDeltaThread();
 		}
 		sendFloorSnapshot();
@@ -661,7 +664,7 @@ public class CoopSession {
 			return guestIntentSent;
 		}
 		synchronized (queueLock) {
-			return pendingHero != null || liveHero != null;
+			return pendingHero != null || (frozen && liveHero != null);
 		}
 	}
 
@@ -763,16 +766,18 @@ public class CoopSession {
 		if (!active) return;
 		if (role == Role.HOST) {
 			synchronized (queueLock) {
-				//the live slot too: while frozen an input merges
-				//into it instantly, so clearing only the pending
-				//slot would leave the X with nothing to take back.
-				//A live slot is only consumed in-sim at the feed,
-				//under this same lock, so clearing it here is
-				//coherent: either the feed already took it (the
-				//action is in flight and no longer ours to clear)
-				//or it never starts.
+				//the live slot too, but only while frozen: an
+				//input merges into it instantly at freeze time, so
+				//pending-only clearing would leave the X nothing
+				//to take back. Once a release has fired, though,
+				//the live slot is committed work the release rule
+				//already counted: clearing it then strands the
+				//partner mid-action with nobody left to release
+				//the next freeze (the coop21 X freeze). After a
+				//release, an in-flight order is replaced by
+				//clicking, not cleared.
 				pendingHero = null;
-				liveHero = null;
+				if (frozen) liveHero = null;
 				recomputePendingTicksLocked();
 			}
 		} else if (role == Role.GUEST) {
@@ -1110,9 +1115,24 @@ public class CoopSession {
 		int steps = stepsTo(dist, cell);
 		Char target = Actor.findChar(cell);
 		if (target != null && target != ch && target.alignment == Char.Alignment.ENEMY) {
-			return (steps < 0 ? 0 : steps * stepTime(ch)) + attackTime(ch);
+			return walkCost(ch, fromCell, cell, steps) + attackTime(ch);
 		}
-		return steps < 0 ? 0 : steps * stepTime(ch);
+		return walkCost(ch, fromCell, cell, steps);
+	}
+
+	//the walk part of a cell price. When the private search can't
+	//reach the cell (for the hero: the route crosses floor it
+	//hasn't explored, which its search grid excludes even when
+	//the cell itself is in plain sight), the old price was 0 and
+	//the readout showed a bare attack tick for a long walk.
+	//Fall back to the straight-line distance: the readout is an
+	//estimate there, but an honest one.
+	private static float walkCost(Char ch, int fromCell, int cell, int steps) {
+		if (steps >= 0) return steps * stepTime(ch);
+		int width = Dungeon.level.width();
+		int dx = Math.abs(cell % width - fromCell % width);
+		int dy = Math.abs(cell / width - fromCell / width);
+		return Math.max(dx, dy) * stepTime(ch);
 	}
 
 	//steps from the distance map to a cell, or to beside it when
@@ -1269,6 +1289,20 @@ public class CoopSession {
 	private static class EntShadow {
 		String cls;
 		int pos, hp, ht;
+		//mob AI state as an index (see stateIndex), -1 for non-mobs
+		int state = -1;
+	}
+
+	//a mob's AI state as a wire index, by identity against the
+	//mob's own state instances: class names won't do, as special
+	//mobs override the state classes. -1 when it matches none.
+	private static int stateIndex(Mob mob) {
+		if (mob.state == mob.SLEEPING) return 0;
+		if (mob.state == mob.WANDERING) return 1;
+		if (mob.state == mob.HUNTING) return 2;
+		if (mob.state == mob.FLEEING) return 3;
+		if (mob.state == mob.PASSIVE) return 4;
+		return -1;
 	}
 
 	private static final Object deltaLock = new Object();
@@ -1493,6 +1527,7 @@ public class CoopSession {
 		StringBuilder spawn = new StringBuilder();
 		StringBuilder move = new StringBuilder();
 		StringBuilder hp = new StringBuilder();
+		StringBuilder state = new StringBuilder();
 		StringBuilder die = new StringBuilder();
 		StringBuilder heap = new StringBuilder();
 		StringBuilder heapDel = new StringBuilder();
@@ -1510,13 +1545,15 @@ public class CoopSession {
 				cur.pos = ch.pos;
 				cur.hp = ch.HP;
 				cur.ht = ch.HT;
+				cur.state = ch instanceof Mob ? stateIndex((Mob) ch) : -1;
 				seen.put(id, cur);
 				EntShadow old = shadowEnts.get(id);
 				if (old == null) {
 					appendSep(spawn);
 					spawn.append('[').append(id).append(",\"").append(cur.cls)
 							.append("\",").append(cur.pos).append(',')
-							.append(cur.hp).append(',').append(cur.ht).append(']');
+							.append(cur.hp).append(',').append(cur.ht)
+							.append(',').append(cur.state).append(']');
 				} else {
 					if (old.pos != cur.pos) {
 						appendSep(move);
@@ -1526,6 +1563,10 @@ public class CoopSession {
 						appendSep(hp);
 						hp.append('[').append(id).append(',').append(cur.hp)
 								.append(',').append(cur.ht).append(']');
+					}
+					if (old.state != cur.state && cur.state >= 0) {
+						appendSep(state);
+						state.append('[').append(id).append(',').append(cur.state).append(']');
 					}
 				}
 				String buffSig = buffNamesJoined(ch);
@@ -1597,16 +1638,25 @@ public class CoopSession {
 			}
 		}
 
+		ArrayList<String> sounds = new ArrayList<>();
+		synchronized (soundQueue) {
+			while (!soundQueue.isEmpty() && sounds.size() < 12) {
+				sounds.add(soundQueue.poll());
+			}
+		}
+
 		if (spawn.length() == 0 && move.length() == 0 && hp.length() == 0
+				&& state.length() == 0
 				&& die.length() == 0 && heap.length() == 0 && heapDel.length() == 0
 				&& cells == null && heroState == null && buffs.length() == 0
-				&& logs.isEmpty() && !qChanged) {
+				&& logs.isEmpty() && sounds.isEmpty() && !qChanged) {
 			return;
 		}
 		StringBuilder msg = new StringBuilder("{\"type\":\"delta\"");
 		if (spawn.length() > 0) msg.append(",\"spawn\":[").append(spawn).append(']');
 		if (move.length() > 0) msg.append(",\"move\":[").append(move).append(']');
 		if (hp.length() > 0) msg.append(",\"hp\":[").append(hp).append(']');
+		if (state.length() > 0) msg.append(",\"state\":[").append(state).append(']');
 		if (die.length() > 0) msg.append(",\"die\":[").append(die).append(']');
 		if (heap.length() > 0) msg.append(",\"heap\":[").append(heap).append(']');
 		if (heapDel.length() > 0) msg.append(",\"heapDel\":[").append(heapDel).append(']');
@@ -1624,6 +1674,15 @@ public class CoopSession {
 		}
 		if (qChanged) {
 			msg.append(",\"q\":[\"").append(qHero).append("\",\"").append(qAlly).append("\"]");
+		}
+		if (!sounds.isEmpty()) {
+			msg.append(",\"sound\":[");
+			String sep = "";
+			for (String sound : sounds) {
+				msg.append(sep).append('"').append(escJson(sound)).append('"');
+				sep = ",";
+			}
+			msg.append(']');
 		}
 		msg.append('}');
 		netSend(msg.toString());
@@ -1660,6 +1719,35 @@ public class CoopSession {
 
 	private static void attachLogListener() {
 		GLog.update.add(logListener);
+	}
+
+	//***
+	// Sound forwarding (host)
+	//***
+
+	//the guest runs no simulation, so none of the game's sounds
+	//ever play on its side. The host observes every sound it
+	//plays (Sample's play hook) while a guest run is live and the
+	//delta thread piggybacks the sound ids to the guest, which
+	//plays them locally. Throttled per id so a burst of identical
+	//effects (a swarm's footsteps) doesn't flood the stream; the
+	//queue is bounded and drops rather than grows.
+	private static final ArrayDeque<String> soundQueue = new ArrayDeque<>();
+	private static final HashMap<String, Long> lastSoundAt = new HashMap<>();
+
+	private static void onSamplePlay(Object id) {
+		if (!active || role != Role.HOST || !started) return;
+		if (!(ShatteredPixelDungeon.scene() instanceof GameScene)) return;
+		String name = String.valueOf(id);
+		long now = System.currentTimeMillis();
+		synchronized (soundQueue) {
+			Long last = lastSoundAt.get(name);
+			if (last != null && now - last < 150) return;
+			lastSoundAt.put(name, now);
+			if (soundQueue.size() < 32) {
+				soundQueue.add(name);
+			}
+		}
 	}
 
 	private static void detachLogListener() {
@@ -1828,6 +1916,9 @@ public class CoopSession {
 				mob.pos = leafInt(f.get(2), 0);
 				mob.HP = leafInt(f.get(3), 1);
 				mob.HT = leafInt(f.get(4), mob.HP);
+				if (f.size() >= 6) {
+					applyPuppetState(mob, leafInt(f.get(5), -1));
+				}
 				Dungeon.level.mobs.add(mob);
 				synchronized (puppetChars) {
 					puppetChars.put(id, mob);
@@ -1871,6 +1962,25 @@ public class CoopSession {
 				if (ch == null) continue;
 				ch.HP = leafInt(f.get(1), ch.HP);
 				ch.HT = leafInt(f.get(2), ch.HT);
+			}
+		}
+
+		body = arrayBody(line, "state");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 2) continue;
+				Char ch = findPuppet(leafInt(f.get(0), -1));
+				if (!(ch instanceof Mob)) continue;
+				Mob mob = (Mob) ch;
+				int idx = leafInt(f.get(1), -1);
+				boolean wasSleeping = mob.state == mob.SLEEPING;
+				if (applyPuppetState(mob, idx) && idx == 2 && wasSleeping
+						&& mob.sprite != null) {
+					//the "!" pop the host's mob shows when it
+					//notices the hero
+					mob.sprite.showAlert();
+				}
 			}
 		}
 
@@ -1934,6 +2044,15 @@ public class CoopSession {
 							heap.items.add(item);
 						}
 					}
+				}
+				//a heap sprite only renders once the heap is
+				//seen (Heap.seen, which Level.drop sets from the
+				//viewer's field of view and fog updates maintain).
+				//A delta-made heap starts unseen, so without this
+				//an enemy's drop in player 2's plain sight stays
+				//invisible until fog next refreshes.
+				if (Dungeon.level.heroFOV[pos]) {
+					heap.seen = true;
 				}
 				if (isNew) {
 					GameScene.add(heap);
@@ -2040,11 +2159,39 @@ public class CoopSession {
 			}
 		}
 
+		body = arrayBody(line, "sound");
+		if (body != null) {
+			for (String el : splitTopLevel(body)) {
+				String name = leafStr(el);
+				//the host's soundscape, replayed locally. The
+				//guest has no play listener registered, so this
+				//cannot loop back.
+				if (!name.isEmpty()) {
+					Sample.INSTANCE.play(name);
+				}
+			}
+		}
+
 		if (allyMoved && ShatteredPixelDungeon.scene() instanceof GameScene) {
 			//fog follows player 2: recompute it from the ally,
 			//which is what Dungeon.observe does with the guest's
 			//viewer (observe also refreshes the scene's fog)
 			Dungeon.observe();
+		}
+	}
+
+	//sets a puppet mob's AI state from its wire index (the mirror
+	//of stateIndex). The sprite reads the state every frame for
+	//its sleeping indicator, so this alone refreshes the visual.
+	//Returns true when the index named a state.
+	private static boolean applyPuppetState(Mob mob, int idx) {
+		switch (idx) {
+			case 0: mob.state = mob.SLEEPING; return true;
+			case 1: mob.state = mob.WANDERING; return true;
+			case 2: mob.state = mob.HUNTING; return true;
+			case 3: mob.state = mob.FLEEING; return true;
+			case 4: mob.state = mob.PASSIVE; return true;
+			default: return false;
 		}
 	}
 
