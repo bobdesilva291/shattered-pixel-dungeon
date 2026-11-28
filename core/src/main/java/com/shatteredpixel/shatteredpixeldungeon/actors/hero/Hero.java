@@ -80,6 +80,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Monk;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Snake;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.Imp;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter;
 import com.shatteredpixel.shatteredpixeldungeon.effects.FloatingText;
 import com.shatteredpixel.shatteredpixeldungeon.effects.Speck;
@@ -1655,6 +1656,9 @@ public class Hero extends Char {
 		// unless the player recently hit 'continue moving', in which case this is ignored
 		if (!(src instanceof Hunger || src instanceof Viscosity.DeferedDamage) && damageInterrupt) {
 			interrupt();
+			//multiplayer fork: landed damage is one of the co-op
+			//session's interrupt funnels
+			CoopSession.noteInterrupt();
 		}
 
 		if (this.buff(Drowsy.class) != null){
@@ -1727,6 +1731,8 @@ public class Hero extends Char {
 				}
 				//hero gets interrupted on taking serious damage, regardless of any other factor
 				interrupt();
+				//multiplayer fork: same damage interrupt funnel as above
+				CoopSession.noteInterrupt();
 				damageInterrupt = true;
 			}
 		}
@@ -1780,6 +1786,9 @@ public class Hero extends Char {
 				Dungeon.observe();
 			}
 			interrupt();
+			//multiplayer fork: a newly seen enemy is one of the co-op
+			//session's interrupt funnels
+			CoopSession.noteInterrupt();
 		}
 
 		visibleEnemies = visible;

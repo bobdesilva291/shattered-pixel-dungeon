@@ -27,6 +27,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Hunger;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.items.Item;
 import com.shatteredpixel.shatteredpixeldungeon.items.armor.glyphs.Viscosity;
@@ -273,6 +274,12 @@ public class PlayerAlly extends DirectableAlly {
 	//surviving a hit. Called from Char.hit on every attack attempt
 	//(landed or whiffed, exactly like the hero) and from damage() below.
 	public void interruptMove() {
+		//multiplayer fork: this is player 2's interrupt funnel. Its
+		//only callers are the simulation (Char.hit's attack attempts
+		//and damage() below), so noting the session here catches
+		//exactly the game's own interrupt mechanics for this
+		//character, nothing input-originated.
+		CoopSession.noteInterrupt();
 		if (controlled && targetCell != -1) {
 			targetCell = -1;
 		}
@@ -318,6 +325,9 @@ public class PlayerAlly extends DirectableAlly {
 		visibleEnemies = visible;
 		if (newEnemy && controlled && targetCell != -1) {
 			targetCell = -1;
+			//multiplayer fork: this branch bypasses interruptMove(),
+			//so note the session's new-enemy interrupt here too
+			CoopSession.noteInterrupt();
 		}
 
 		awaitingInput = false;

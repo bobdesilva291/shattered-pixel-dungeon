@@ -214,11 +214,11 @@ public class GameScene extends PixelScene {
 	private Toolbar toolbar;
 	private Toast prompt;
 
-	//multiplayer fork (phase 3): online co-op round controls, only
-	//present while a session is active
-	private StyledButton coopGoButton;
+	//multiplayer fork (phase 3): online co-op queue display and
+	//controls, only present while a session is active
+	private StyledButton coopStatusButton;
 	private StyledButton coopClearButton;
-	private String coopGoLabel;
+	private String coopStatusLabel;
 	private float coopButtonsY = -1;
 
 	private AttackIndicator attack;
@@ -566,19 +566,21 @@ public class GameScene extends PixelScene {
 		}
 
 		//multiplayer fork (phase 3): in an online session, taps queue
-		//orders instead of moving anyone; a round only runs once both
-		//players commit with GO. These are the commit button and a
-		//queue clear button; refreshCoopButtons keeps them in sync
+		//orders instead of moving anyone; rounds run on their own
+		//whenever both queues are non-empty. This is a pure status
+		//readout of the two queues (it never commits anything), plus
+		//a queue clear button; refreshCoopButtons keeps them in sync
 		//with CoopSession from update().
 		if (CoopSession.active) {
-			coopGoButton = new StyledButton(Chrome.Type.GREY_BUTTON_TR, "GO", 9) {
+			coopStatusButton = new StyledButton(Chrome.Type.GREY_BUTTON_TR, "Queue: you 0, partner 0", 9) {
 				@Override
 				protected void onClick() {
-					CoopSession.pressGo();
+					//status display only: rounds start automatically
 				}
 			};
-			coopGoButton.camera = uiCamera;
-			add(coopGoButton);
+			coopStatusButton.camera = uiCamera;
+			coopStatusButton.enable(false);
+			add(coopStatusButton);
 
 			coopClearButton = new StyledButton(Chrome.Type.GREY_BUTTON_TR, "X", 9) {
 				@Override
@@ -946,30 +948,30 @@ public class GameScene extends PixelScene {
 
 	private static float waterOfs = 0;
 
-	//multiplayer fork (phase 3): position the co-op round controls at
+	//multiplayer fork (phase 3): position the co-op queue display at
 	//the bottom-right, just above the toolbar
 	private void layoutCoopButtons() {
-		if (coopGoButton == null) return;
+		if (coopStatusButton == null) return;
 		RectF insets = getCommonInsets();
-		float goWidth = 110;
+		float statusWidth = 110;
 		float clearWidth = 24;
 		float height = 20;
 		float y = toolbar.top() - height - 2;
-		coopGoButton.setRect(uiCamera.width - insets.right - goWidth, y, goWidth, height);
-		coopClearButton.setRect(uiCamera.width - insets.right - goWidth - clearWidth - 2, y, clearWidth, height);
+		coopStatusButton.setRect(uiCamera.width - insets.right - statusWidth, y, statusWidth, height);
+		coopClearButton.setRect(uiCamera.width - insets.right - statusWidth - clearWidth - 2, y, clearWidth, height);
 		coopButtonsY = y;
 	}
 
 	//multiplayer fork (phase 3): poll CoopSession's queue state and
-	//reflect it in the co-op round controls
+	//reflect it in the co-op queue display
 	private void refreshCoopButtons() {
 		if (!CoopSession.active) {
 			//the session ended while playing: the controls go with it
-			remove(coopGoButton);
+			remove(coopStatusButton);
 			remove(coopClearButton);
-			coopGoButton = null;
+			coopStatusButton = null;
 			coopClearButton = null;
-			coopGoLabel = null;
+			coopStatusLabel = null;
 			return;
 		}
 		if (toolbar.top() - 22 != coopButtonsY) {
@@ -977,28 +979,18 @@ public class GameScene extends PixelScene {
 		}
 
 		String label;
-		boolean goEnabled;
 		if (CoopSession.isRoundActive()) {
 			label = "Playing...";
-			goEnabled = false;
-		} else if (CoopSession.isLocalReady()) {
-			label = "Waiting...";
-			goEnabled = false;
 		} else {
-			int mine = CoopSession.localQueueSize();
-			int partner = CoopSession.partnerQueueSize();
-			label = (mine == 0 && partner == 0)
-					? "GO"
-					: "GO (you " + mine + ", partner " + partner + ")";
-			goEnabled = mine > 0;
+			label = "Queue: you " + CoopSession.localQueueSize()
+					+ ", partner " + CoopSession.partnerQueueSize();
 		}
-		if (!label.equals(coopGoLabel)) {
-			coopGoLabel = label;
-			coopGoButton.text(label);
+		if (!label.equals(coopStatusLabel)) {
+			coopStatusLabel = label;
+			coopStatusButton.text(label);
 		}
-		coopGoButton.enable(goEnabled);
+		coopStatusButton.enable(false);
 		coopClearButton.enable(!CoopSession.isRoundActive()
-				&& !CoopSession.isLocalReady()
 				&& CoopSession.localQueueSize() > 0);
 	}
 
@@ -1022,9 +1014,9 @@ public class GameScene extends PixelScene {
 
 		super.update();
 
-		//multiplayer fork (phase 3): keep the co-op round controls in
+		//multiplayer fork (phase 3): keep the co-op queue display in
 		//sync with the session's queue state
-		if (coopGoButton != null) {
+		if (coopStatusButton != null) {
 			refreshCoopButtons();
 		}
 

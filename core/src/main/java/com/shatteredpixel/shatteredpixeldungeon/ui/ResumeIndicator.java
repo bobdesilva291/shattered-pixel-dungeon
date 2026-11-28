@@ -23,6 +23,7 @@ package com.shatteredpixel.shatteredpixeldungeon.ui;
 
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.SPDAction;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.PixelScene;
 import com.shatteredpixel.shatteredpixeldungeon.windows.WndKeyBindings;
@@ -78,7 +79,11 @@ public class ResumeIndicator extends Tag {
 	@Override
 	protected void onClick() {
 		super.onClick();
-		if (Dungeon.hero.ready) {
+		//multiplayer fork: in an online session an interrupted action
+		//stays interrupted (its queue was zeroed); resuming it here
+		//would re-issue a move outside the queue system, on this
+		//client only
+		if (Dungeon.hero.ready && !CoopSession.active) {
 			Dungeon.hero.resume();
 		}
 	}
@@ -90,7 +95,7 @@ public class ResumeIndicator extends Tag {
 
 	@Override
 	public void update() {
-		if (!Dungeon.hero.isAlive())
+		if (!Dungeon.hero.isAlive() || CoopSession.active)
 			visible = false;
 		else if (visible != (Dungeon.hero.lastAction != null)){
 			visible = Dungeon.hero.lastAction != null;
