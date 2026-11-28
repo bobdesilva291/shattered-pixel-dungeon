@@ -176,10 +176,14 @@ public class CoopSession {
 		if (role == Role.GUEST) {
 			//the guest's view belongs to player 2's character: fog
 			//and camera follow it (Dungeon.viewer keys off the
-			//control flag). Control is never toggled by input in a
-			//session, so set it once here; setControlled is
-			//idempotent.
-			PlayerAlly.setControlled(true);
+			//control flag). Bind control for THIS scene: the flag
+			//is a static that survives scene changes on the guest,
+			//so the setControlled toggle would do nothing here on
+			//any scene after the first, and the camera would stay
+			//on the hero (the floor-change / rejoin bug).
+			if (PlayerAlly.bindControl()) {
+				guestControlBound = true;
+			}
 			//the guest enters this scene directly from a snapshot,
 			//bypassing InterlevelScene, and GameScene.create never
 			//assigns the cell selector a listener: in the normal
@@ -1817,6 +1821,9 @@ public class CoopSession {
 	private static volatile float guestAllyTicks = 0;
 	private static volatile boolean guestIntentSent = false;
 	private static boolean guestFloorRequested = false;
+	//whether the camera has been attached to this scene's ally
+	//sprite on the guest (see PlayerAlly.bindControl)
+	private static boolean guestControlBound = false;
 
 	private static Char findPuppet(int id) {
 		if (id < 0) return null;
@@ -1879,6 +1886,7 @@ public class CoopSession {
 		puppetMode = true;
 		guestFloorRequested = false;
 		guestIntentSent = false;
+		guestControlBound = false;
 		synchronized (puppetChars) {
 			puppetChars.clear();
 			puppetBuffs.clear();
@@ -1912,6 +1920,13 @@ public class CoopSession {
 			return;
 		}
 		PlayerAlly ally = PlayerAlly.findAlly();
+		//if the scene hook ran before the ally's sprite existed,
+		//attach the camera here, the first time it can be seen
+		if (!guestControlBound && ally != null) {
+			if (PlayerAlly.bindControl()) {
+				guestControlBound = true;
+			}
+		}
 		boolean allyMoved = false;
 		boolean cellsChanged = false;
 		String body;

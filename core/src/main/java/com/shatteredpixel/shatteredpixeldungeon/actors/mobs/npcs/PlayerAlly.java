@@ -140,6 +140,27 @@ public class PlayerAlly extends DirectableAlly {
 		return ally != null && controlled && ally.isAlive();
 	}
 
+	//multiplayer fork: force the control flag on and (re)attach the
+	//camera to this scene's ally sprite; returns true when the
+	//camera was attached. setControlled is a toggle and does
+	//nothing when the flag already has the requested value, but
+	//the flag is a static that survives scene changes on the
+	//guest (its scenes are built from snapshots and never pass a
+	//new-run reset), while the ally's sprite is recreated with
+	//every scene. A guest that changed floors or rejoined
+	//therefore kept the flag but lost the camera binding, and
+	//its view stayed centered on the hero. The session calls
+	//this on every guest scene instead of the toggle.
+	public static boolean bindControl() {
+		controlled = true;
+		PlayerAlly ally = findAlly();
+		if (ally != null && ally.sprite != null) {
+			Camera.main.panFollow(ally.sprite, 5f);
+			return true;
+		}
+		return false;
+	}
+
 	public static void setControlled(boolean value) {
 		if (controlled == value) return;
 		controlled = value;
@@ -415,7 +436,17 @@ public class PlayerAlly extends DirectableAlly {
 						refreshVision();
 						return moved;
 					} else {
-						//can't get closer right now, hold position but keep the order
+						//can't get closer: the order ends, exactly
+						//like the hero's attack action giving up
+						//when it cannot close, and like this
+						//character's own move branch below. Holding
+						//the order here instead wedged sessions:
+						//the character counted as having an action
+						//in flight forever, standing still and
+						//burning ticks, whenever the target was
+						//unreachable or the only path ran through
+						//the hero's body (every 1-wide corridor).
+						targetEnemy = null;
 						spend(TICK);
 						return true;
 					}
