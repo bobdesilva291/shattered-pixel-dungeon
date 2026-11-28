@@ -952,7 +952,7 @@ public class CoopSession {
 			remaining = allyHorizon - ally.time();
 		}
 		if (remaining > 0.001f) {
-			ally.spend(remaining);
+			ally.spendCommittedTime(remaining);
 			return INPUT_FED;
 		}
 		return INPUT_PARK;

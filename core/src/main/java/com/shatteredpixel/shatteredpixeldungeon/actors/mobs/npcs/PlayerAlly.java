@@ -501,6 +501,15 @@ public class PlayerAlly extends DirectableAlly {
 		}
 	}
 
+	//multiplayer fork (coop26): spend leftover committed time
+	//standing still, called by the session at this character's
+	//input point when an earlier order finished before the time
+	//its player committed. Actor.spend is protected, so the
+	//spend itself has to happen inside the character.
+	public void spendCommittedTime(float time) {
+		spend(time);
+	}
+
 	//items the ally walks onto go into the hero's (shared, for now) inventory,
 	//using the game's regular pickup logic
 	private void tryPickUp() {
