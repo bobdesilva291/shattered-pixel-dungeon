@@ -22,6 +22,7 @@
 package com.shatteredpixel.shatteredpixeldungeon.ui;
 
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.watabou.noosa.Image;
 
 public class BusyIndicator extends Image {
@@ -37,6 +38,15 @@ public class BusyIndicator extends Image {
 	@Override
 	public void update() {
 		super.update();
+		if (CoopSession.puppetMode) {
+			//multiplayer fork (coop32): on the co-op guest,
+			//Dungeon.hero is a puppet that never acts, so its
+			//ready flag stays false forever (a permanent spinner).
+			//The guest's spinner mirrors its own character instead:
+			//player 2's busy flag from the host's deltas.
+			visible = Dungeon.hero.isAlive() && CoopSession.guestBusy();
+			return;
+		}
 		visible = Dungeon.hero.isAlive() && !Dungeon.hero.ready;
 	}
 }

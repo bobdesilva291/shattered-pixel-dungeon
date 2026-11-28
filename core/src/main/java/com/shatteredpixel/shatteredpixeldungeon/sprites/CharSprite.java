@@ -24,6 +24,8 @@ package com.shatteredpixel.shatteredpixeldungeon.sprites;
 import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.effects.DarkBlock;
 import com.shatteredpixel.shatteredpixeldungeon.effects.EmoIcon;
@@ -198,6 +200,16 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 	}
 
 	public void showStatusWithIcon( int color, String text, int icon, Object... args ) {
+		//multiplayer fork (coop32): floating text (damage numbers,
+		//"dodged", status words) is a moment the state stream can't
+		//carry, so the host forwards it to the co-op guest. Forwarded
+		//before the host's own visibility test: whether the guest's
+		//view can see it is the guest's call. No-op outside a host
+		//session.
+		if (ch != null && CoopSession.isHost()) {
+			CoopSession.noteSpriteStatus( ch, color,
+					args.length > 0 ? Messages.format( text, args ) : text, icon );
+		}
 		if (visible) {
 			if (args.length > 0) {
 				text = Messages.format( text, args );
@@ -373,6 +385,11 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 	private final HashSet<State> stateAdditions = new HashSet<>();
 
 	public void add( State state ) {
+		//multiplayer fork (coop32): buff-driven sprite visuals
+		//(burning, frozen, invisible, ...) are switched here; the
+		//guest's buffs are data-only, so the host forwards the
+		//switch itself. No-op outside a host session.
+		CoopSession.noteSpriteState( ch, state, true );
 		//instant as it just changes an animation property that will get read later
 		if (state == State.PARALYSED){
 			paused = true;
@@ -479,6 +496,8 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 	private final HashSet<State> stateRemovals = new HashSet<>();
 
 	public void remove( State state ) {
+		//multiplayer fork (coop32): see add() above
+		CoopSession.noteSpriteState( ch, state, false );
 		//instant as it just changes an animation property that will get read later
 		if (state == State.PARALYSED){
 			paused = false;
@@ -653,6 +672,111 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 				emo.visible = visible;
 			}
 		}
+
+		if (CoopSession.active || CoopSession.puppetMode) {
+			coopSettleRun();
+		}
+	}
+
+	//***
+	// multiplayer fork (coop32): co-op presentation helpers
+	//***
+
+	//how long a finished walk may keep its run loop before the
+	//sprite settles to idle. Longer than the gap between two steps
+	//of one continuous walk (the host steps again the moment the
+	//previous step's tween ends; the guest's steps arrive on the
+	//~150ms delta cadence plus network jitter), so a walk never
+	//flickers to idle between steps.
+	private static final float COOP_RUN_SETTLE = 0.35f;
+	private float coopRunIdleTime = 0;
+
+	//Vanilla returns a sprite from its run loop to idle from the
+	//simulation: Hero.ready() when the hero parks for input, a mob's
+	//own AI paths (attack completion, sleep, reaching a wander
+	//point). In an online session two of those never happen:
+	//- on the GUEST nothing simulates, so a puppet that walked
+	//  (the delta's sprite.move) kept its run loop forever;
+	//- on the HOST the session's step gate suspends a walk mid-way
+	//  with no ready() (Hero.act's coop25 suspend branch), and
+	//  player 2's character (PlayerAlly.act) has no idle call
+	//  anywhere, so it kept running after every walk.
+	//This settles a run loop to idle once no motion is in progress
+	//for COOP_RUN_SETTLE seconds: every puppet on the guest, and
+	//the two player characters on the host (host mobs keep their
+	//vanilla look). Presentation only, session only.
+	private void coopSettleRun() {
+		boolean eligible = CoopSession.puppetMode
+				|| ch instanceof Hero
+				|| ch instanceof PlayerAlly;
+		if (eligible && run != null && curAnim == run && curAnim != idle
+				&& motion == null && jumpTweener == null && !isMoving) {
+			coopRunIdleTime += Game.elapsed;
+			if (coopRunIdleTime >= COOP_RUN_SETTLE) {
+				coopRunIdleTime = 0;
+				idle();
+			}
+		} else {
+			coopRunIdleTime = 0;
+		}
+	}
+
+	//the emote the host's sprite currently shows, as a wire code:
+	//1 alert ("!"), 2 lost ("?"), 3 investigate, 0 none. The sleep
+	//emote is not included: the guest derives it from the mob's AI
+	//state every frame (MobSprite.update).
+	public int coopEmoCode() {
+		EmoIcon e = emo;
+		if (e instanceof EmoIcon.Alert) return 1;
+		if (e instanceof EmoIcon.Lost) return 2;
+		if (e instanceof EmoIcon.Investigate) return 3;
+		return 0;
+	}
+
+	//guest side of coopEmoCode: show exactly the host's emote
+	public void coopApplyEmo( int code ) {
+		if (code == 1) {
+			showAlert();
+		} else if (code == 2) {
+			showLost();
+		} else if (code == 3) {
+			showInvestigate();
+		} else {
+			hideAlert();
+			hideLost();
+			hideInvestigate();
+		}
+	}
+
+	//guest only: replay an attack/zap/operate the host's sprite
+	//played. Only the body animation is replayed, through the base
+	//animations: subclass attack()/zap() overrides and onComplete()
+	//handlers call back into the SIMULATION (Mob.onAttackComplete
+	//resolves the hit, Shaman's bolt callback runs zap(), Eye's
+	//zap completion runs deathGaze, ...), and a puppet must never
+	//simulate. While the replay plays, the clip's listener is a
+	//puppet listener that settles to idle at the end instead of
+	//calling those handlers; any other animation finishing in the
+	//meantime (a death, a run loop) is handed to the sprite's own
+	//listener as usual, so a puppet's death still fades it out.
+	public synchronized void puppetReplay( int kind, int cell ) {
+		if (ch == null || curAnim == die) return;
+		final Animation anim = kind == 1 ? zap : (kind == 2 ? operate : attack);
+		if (anim == null) return;
+		turnTo( ch.pos, cell );
+		animCallback = null;
+		listener = new MovieClip.Listener() {
+			@Override
+			public void onComplete( Animation a ) {
+				listener = CharSprite.this;
+				if (a == anim) {
+					idle();
+				} else {
+					CharSprite.this.onComplete( a );
+				}
+			}
+		};
+		play( anim, true );
 	}
 	
 	@Override
@@ -855,6 +979,15 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 			Callback executing = animCallback;
 			animCallback = null;
 			executing.call();
+		} else if (CoopSession.puppetMode && (anim == attack || anim == operate)) {
+
+			//multiplayer fork (coop32): a guest puppet never
+			//simulates, so its attack/operate completion must not
+			//resolve a hit or an interaction (Mob.onAttackComplete
+			//would roll and apply damage on the guest). Backstop for
+			//puppetReplay, which already bypasses this handler.
+			idle();
+
 		} else {
 			
 			if (anim == attack) {

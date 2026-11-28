@@ -107,6 +107,10 @@ public class CrystalWisp extends Mob{
 				sprite.zap( enemy.pos );
 				return false;
 			} else {
+				//multiplayer fork (coop32): an unseen zap plays no animation
+				//on the host, so forward the event for the co-op guest
+				//(no-op outside a host session)
+				com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.noteSpriteAttack( this, enemy.pos, true );
 				zap();
 				return true;
 			}

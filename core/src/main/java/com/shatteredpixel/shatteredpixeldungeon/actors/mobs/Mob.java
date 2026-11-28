@@ -800,6 +800,13 @@ public abstract class Mob extends Char {
 			return false;
 			
 		} else {
+			//multiplayer fork (coop32): an attack neither sprite is
+			//visible for plays no animation on the host, which left
+			//the co-op guest with nothing to replay when player 2's
+			//character fought out of player 1's sight. Forward the
+			//event anyway (no-op outside a host session; no effect on
+			//the simulation)
+			com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.noteSpriteAttack( this, enemy.pos, false );
 			attack( enemy );
 			Invisibility.dispel(this);
 			spend( attackDelay() );

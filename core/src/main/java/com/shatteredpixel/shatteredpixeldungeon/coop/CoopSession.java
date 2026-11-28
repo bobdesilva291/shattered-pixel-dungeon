@@ -26,6 +26,7 @@ import com.shatteredpixel.shatteredpixeldungeon.ShatteredPixelDungeon;
 import com.shatteredpixel.shatteredpixeldungeon.Statistics;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.blobs.Blob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroAction;
@@ -39,9 +40,12 @@ import com.shatteredpixel.shatteredpixeldungeon.items.rings.Ring;
 import com.shatteredpixel.shatteredpixeldungeon.items.scrolls.Scroll;
 import com.shatteredpixel.shatteredpixeldungeon.journal.Notes;
 import com.shatteredpixel.shatteredpixeldungeon.levels.Level;
+import com.shatteredpixel.shatteredpixeldungeon.levels.traps.Trap;
+import com.shatteredpixel.shatteredpixeldungeon.plants.Plant;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.InterlevelScene;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.TitleScene;
+import com.shatteredpixel.shatteredpixeldungeon.sprites.CharSprite;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.PlayerAllySprite;
 import com.shatteredpixel.shatteredpixeldungeon.ui.QuickSlotButton;
 import com.shatteredpixel.shatteredpixeldungeon.ui.Toolbar;
@@ -787,8 +791,6 @@ public class CoopSession {
 				recomputeSlotTicksLocked();
 			}
 		}
-		diag("ROUTE " + (heroSide ? "H" : "A") + " " + o.kind + ":" + o.cell
-				+ " inFlight=" + inFlight + " | " + diagState());
 		wakeParty();
 	}
 
@@ -915,17 +917,14 @@ public class CoopSession {
 				//enabling consult inputOpenInAnyHeroState), so
 				//that input can always arrive, even when the
 				//thread parks on the ally with Hero.ready false.
-				diag("HIP PARK noslot | " + diagState());
 				return INPUT_PARK;
 			}
 		}
 		if (!partnerCommitted(true)) {
-			diag("HIP PARK gate | " + diagState());
 			return INPUT_PARK;
 		}
 		Order o = takeSlot(true);
 		if (o == null) return INPUT_PARK;
-		diag("HIP FED " + o.kind + ":" + o.cell + " | " + diagState());
 		if ("WAIT".equals(o.kind)) {
 			hero.rest(false);
 			return INPUT_FED;
@@ -934,9 +933,7 @@ public class CoopSession {
 		if (hero.curAction == null) {
 			//the order started no action (a target that
 			//vanished, an unreachable cell): consumed anyway,
-			//like a fizzled tap in vanilla (COOPDIAG: logged
-			//because a fizzle fed the coop29 freeze's setup)
-			diag("HIP FED NOACTION " + o.kind + ":" + o.cell + " | " + diagState());
+			//like a fizzled tap in vanilla
 			noteFedFizzle(true);
 		}
 		return INPUT_FED;
@@ -953,17 +950,14 @@ public class CoopSession {
 			if (slotAlly == null) {
 				//nothing queued for player 2: park (the mirror of
 				//heroInputPoint's no-slot case)
-				diag("AIP PARK noslot | " + diagState());
 				return INPUT_PARK;
 			}
 		}
 		if (!partnerCommitted(false)) {
-			diag("AIP PARK gate | " + diagState());
 			return INPUT_PARK;
 		}
 		Order o = takeSlot(false);
 		if (o == null) return INPUT_PARK;
-		diag("AIP FED " + o.kind + ":" + o.cell + " | " + diagState());
 		if ("WAIT".equals(o.kind)) {
 			ally.queueWait();
 			return INPUT_FED;
@@ -985,58 +979,9 @@ public class CoopSession {
 	//world is now waiting on. Actor thread only.
 	public static void noteFedFizzle(boolean heroSide) {
 		if (!active) return;
-		diag((heroSide ? "HIP" : "AIP") + " FIZZLE | " + diagState());
 		GLog.w((heroSide ? "Player 1" : "Player 2")
 				+ "'s order couldn't start. Waiting for "
 				+ (heroSide ? "Player 1" : "Player 2") + " to queue again.");
-	}
-
-	//***
-	// COOPDIAG tracing (temporary, coop30diag build): stdout lines
-	// that reconstruct the park/wake/feed state machine when a
-	// session freezes. Removed wholesale with the fix build.
-	//***
-	public static final boolean DIAG = true;
-
-	public static void diag(String msg) {
-		if (DIAG) {
-			System.out.println("COOPDIAG " + System.currentTimeMillis()
-					+ " [" + Thread.currentThread().getName() + "] " + msg);
-		}
-	}
-
-	//one-line snapshot of everything the metronome reads
-	public static String diagState() {
-		StringBuilder sb = new StringBuilder();
-		try {
-			Hero hero = Dungeon.hero;
-			if (hero == null) {
-				sb.append("H[null]");
-			} else {
-				sb.append("H[act=");
-				if (hero.curAction == null) sb.append('-');
-				else if (hero.curAction instanceof HeroAction.Move) sb.append("Move:").append(((HeroAction.Move) hero.curAction).dst);
-				else sb.append(hero.curAction.getClass().getSimpleName());
-				sb.append(" t=").append(hero.diagTime());
-				sb.append(" pos=").append(hero.pos).append(']');
-			}
-			PlayerAlly ally = PlayerAlly.findAlly();
-			if (ally == null) {
-				sb.append(" A[null]");
-			} else {
-				sb.append(" A[cell=").append(ally.inFlightTargetCell());
-				sb.append(" orders=").append(ally.hasOrders());
-				sb.append(" t=").append(ally.diagTime());
-				sb.append(" pos=").append(ally.pos).append(']');
-			}
-			synchronized (queueLock) {
-				sb.append(" slotH=").append(slotHero == null ? "-" : slotHero.kind + ":" + slotHero.cell);
-				sb.append(" slotA=").append(slotAlly == null ? "-" : slotAlly.kind + ":" + slotAlly.cell);
-			}
-		} catch (Throwable t) {
-			sb.append("<diagerr>");
-		}
-		return sb.toString();
 	}
 
 	//releases whichever character is parked, if any: next() is a
@@ -1049,7 +994,6 @@ public class CoopSession {
 	//render loop's wake is gated on the parked actor's current
 	//being cleared, which next() arranges whenever it lands.
 	private static void wakeParty() {
-		diag("WAKEPARTY | " + diagState());
 		if (Dungeon.hero != null) {
 			Dungeon.hero.next();
 		}
@@ -1085,7 +1029,6 @@ public class CoopSession {
 			hostHeroSlotTicks = 0;
 			hostAllySlotTicks = 0;
 		}
-		diag("INTERRUPT cleared=" + cleared + " | " + diagState());
 		if (cleared) {
 			GLog.w("Interrupted: both queues cleared.");
 		}
@@ -1389,6 +1332,14 @@ public class CoopSession {
 		int pos, hp, ht;
 		//mob AI state as an index (see stateIndex), -1 for non-mobs
 		int state = -1;
+		//the sprite's emote (see CharSprite.coopEmoCode), 0 none
+		int emo = 0;
+	}
+
+	//a character's current emote code, read off the host's sprite
+	private static int emoCode(Char ch) {
+		CharSprite sprite = ch.sprite;
+		return sprite == null ? 0 : sprite.coopEmoCode();
 	}
 
 	//a mob's AI state as a wire index, by identity against the
@@ -1413,6 +1364,14 @@ public class CoopSession {
 	private static String shadowQAlly = null;
 	private static int shadowDepth = -1;
 	private static int shadowBranch = -1;
+	//coop32: the rest of the floor's visible furniture. Plants by
+	//cell (class name), traps by cell (class|visible|active), blobs
+	//by class name (their non-zero cells), and whether player 2's
+	//character has work in flight (the guest's busy spinner)
+	private static final HashMap<Integer, String> shadowPlants = new HashMap<>();
+	private static final HashMap<Integer, String> shadowTraps = new HashMap<>();
+	private static final HashMap<String, String> shadowBlobs = new HashMap<>();
+	private static int shadowAllyBusy = -1;
 
 	private static volatile boolean deltaRunning = false;
 	private static Thread deltaThread = null;
@@ -1479,10 +1438,81 @@ public class CoopSession {
 		return chars;
 	}
 
+	//coop32: includes the host's seen flag. A heap only renders
+	//once seen (ItemSprite reads Heap.seen), and the guest's own
+	//view can't mark a heap seen through the engine (Level only
+	//marks heaps seen for the hero's field of view), so a heap
+	//player 1 discovers after the floor snapshot has to carry
+	//that discovery across.
 	private static String heapSignature(Heap h) {
 		Item top = h.peek();
 		return h.type.name() + "|" + (top == null ? "" : top.getClass().getName())
-				+ "|" + (top == null ? 0 : top.quantity());
+				+ "|" + (top == null ? 0 : top.quantity()) + "|" + (h.seen ? 1 : 0);
+	}
+
+	private static String trapSignature(Trap t) {
+		return t.getClass().getName() + "|" + (t.visible ? 1 : 0) + "|" + (t.active ? 1 : 0);
+	}
+
+	//a blob's non-zero cells as "cell,amount,cell,amount,...", ""
+	//when empty. Reads one cur reference (evolve swaps the arrays
+	//on the actor thread; a torn read self-heals next pass).
+	private static String blobSignature(Blob b) {
+		int[] cur = b.cur;
+		if (cur == null || b.volume <= 0) return "";
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < cur.length; i++) {
+			if (cur[i] > 0) {
+				if (sb.length() > 0) sb.append(',');
+				sb.append(i).append(',').append(cur[i]);
+			}
+		}
+		return sb.toString();
+	}
+
+	//whether player 2's character has an action in flight, the
+	//ally's mirror of the host hero's !ready (BusyIndicator)
+	private static int allyBusyFlag() {
+		PlayerAlly ally = PlayerAlly.findAlly();
+		return ally != null && ally.isAlive() && ally.hasOrders() ? 1 : 0;
+	}
+
+	//copies of the level's plant/trap/blob collections, taken off
+	//the actor thread: a concurrent mutation mid-copy yields what
+	//was copied, and the next pass self-heals
+	private static HashMap<Integer, String> currentPlants() {
+		HashMap<Integer, String> out = new HashMap<>();
+		try {
+			for (int pos : Dungeon.level.plants.keyArray()) {
+				Plant p = Dungeon.level.plants.get(pos);
+				if (p != null) out.put(pos, p.getClass().getName());
+			}
+		} catch (Exception ignored) {
+		}
+		return out;
+	}
+
+	private static HashMap<Integer, String> currentTraps() {
+		HashMap<Integer, String> out = new HashMap<>();
+		try {
+			for (int pos : Dungeon.level.traps.keyArray()) {
+				Trap t = Dungeon.level.traps.get(pos);
+				if (t != null) out.put(pos, trapSignature(t));
+			}
+		} catch (Exception ignored) {
+		}
+		return out;
+	}
+
+	private static HashMap<String, String> currentBlobs() {
+		HashMap<String, String> out = new HashMap<>();
+		try {
+			for (Blob b : new ArrayList<>(Dungeon.level.blobs.values())) {
+				if (b != null) out.put(b.getClass().getName(), blobSignature(b));
+			}
+		} catch (Exception ignored) {
+		}
+		return out;
 	}
 
 	//a character's buff class names, sorted and joined: the buff
@@ -1550,6 +1580,10 @@ public class CoopSession {
 			shadowEnts.clear();
 			shadowHeaps.clear();
 			shadowBuffs.clear();
+			shadowPlants.clear();
+			shadowTraps.clear();
+			shadowBlobs.clear();
+			shadowAllyBusy = -1;
 			shadowMap = null;
 			shadowHeroSig = null;
 			shadowQHero = null;
@@ -1566,6 +1600,10 @@ public class CoopSession {
 				s.pos = ch.pos;
 				s.hp = ch.HP;
 				s.ht = ch.HT;
+				//the snapshot carries the AI state (the guest's
+				//restored mobs have it), but not the sprite's
+				//emote: leave emo at 0 so a live emote is sent
+				s.state = ch instanceof Mob ? stateIndex((Mob) ch) : -1;
 				shadowEnts.put(ch.id(), s);
 				shadowBuffs.put(ch.id(), buffNamesJoined(ch));
 			}
@@ -1573,6 +1611,11 @@ public class CoopSession {
 				Heap h = Dungeon.level.heaps.get(pos);
 				if (h != null) shadowHeaps.put(pos, heapSignature(h));
 			}
+			//the snapshot's level bundle holds plants, traps and
+			//blobs exactly as they are now
+			shadowPlants.putAll(currentPlants());
+			shadowTraps.putAll(currentTraps());
+			shadowBlobs.putAll(currentBlobs());
 			shadowHeroSig = heroStateSignature();
 		}
 	}
@@ -1631,6 +1674,11 @@ public class CoopSession {
 		StringBuilder heap = new StringBuilder();
 		StringBuilder heapDel = new StringBuilder();
 		StringBuilder buffs = new StringBuilder();
+		StringBuilder emo = new StringBuilder();
+		StringBuilder plants = new StringBuilder();
+		StringBuilder traps = new StringBuilder();
+		StringBuilder blobs = new StringBuilder();
+		String busy = null;
 		String heroState = null;
 		String qHero = fmt2(totalTicks(true));
 		String qAlly = fmt2(totalTicks(false));
@@ -1645,8 +1693,13 @@ public class CoopSession {
 				cur.hp = ch.HP;
 				cur.ht = ch.HT;
 				cur.state = ch instanceof Mob ? stateIndex((Mob) ch) : -1;
+				cur.emo = emoCode(ch);
 				seen.put(id, cur);
 				EntShadow old = shadowEnts.get(id);
+				if (cur.emo != (old == null ? 0 : old.emo)) {
+					appendSep(emo);
+					emo.append('[').append(id).append(',').append(cur.emo).append(']');
+				}
 				if (old == null) {
 					appendSep(spawn);
 					spawn.append('[').append(id).append(",\"").append(cur.cls)
@@ -1706,6 +1759,7 @@ public class CoopSession {
 							.append("\",\"")
 							.append(top == null ? "" : top.getClass().getName())
 							.append("\",").append(top == null ? 0 : top.quantity())
+							.append(',').append(h.seen ? 1 : 0)
 							.append(']');
 				}
 			}
@@ -1717,6 +1771,71 @@ public class CoopSession {
 			}
 			shadowHeaps.clear();
 			shadowHeaps.putAll(seenHeaps);
+
+			//plants: [cell,"class"] for a new/changed plant,
+			//[cell,""] for one that is gone
+			HashMap<Integer, String> curPlants = currentPlants();
+			for (Integer pos : curPlants.keySet()) {
+				if (!curPlants.get(pos).equals(shadowPlants.get(pos))) {
+					appendSep(plants);
+					plants.append('[').append(pos).append(",\"")
+							.append(curPlants.get(pos)).append("\"]");
+				}
+			}
+			for (Integer pos : shadowPlants.keySet()) {
+				if (!curPlants.containsKey(pos)) {
+					appendSep(plants);
+					plants.append('[').append(pos).append(",\"\"]");
+				}
+			}
+			shadowPlants.clear();
+			shadowPlants.putAll(curPlants);
+
+			//traps: [cell,"class",visible,active], or [cell,""]
+			HashMap<Integer, String> curTraps = currentTraps();
+			for (Integer pos : curTraps.keySet()) {
+				String sig = curTraps.get(pos);
+				if (!sig.equals(shadowTraps.get(pos))) {
+					String[] parts = sig.split("\\|");
+					appendSep(traps);
+					traps.append('[').append(pos).append(",\"").append(parts[0])
+							.append("\",").append(parts[1]).append(',').append(parts[2]).append(']');
+				}
+			}
+			for (Integer pos : shadowTraps.keySet()) {
+				if (!curTraps.containsKey(pos)) {
+					appendSep(traps);
+					traps.append('[').append(pos).append(",\"\"]");
+				}
+			}
+			shadowTraps.clear();
+			shadowTraps.putAll(curTraps);
+
+			//blobs: ["class",[cell,amount,...]], an empty list when
+			//the blob is gone or spent
+			HashMap<String, String> curBlobs = currentBlobs();
+			for (String cls : curBlobs.keySet()) {
+				String sig = curBlobs.get(cls);
+				String old = shadowBlobs.get(cls);
+				if (!sig.equals(old == null ? "" : old)) {
+					appendSep(blobs);
+					blobs.append("[\"").append(cls).append("\",[").append(sig).append("]]");
+				}
+			}
+			for (String cls : shadowBlobs.keySet()) {
+				if (!curBlobs.containsKey(cls) && !shadowBlobs.get(cls).isEmpty()) {
+					appendSep(blobs);
+					blobs.append("[\"").append(cls).append("\",[]]");
+				}
+			}
+			shadowBlobs.clear();
+			shadowBlobs.putAll(curBlobs);
+
+			int allyBusy = allyBusyFlag();
+			if (allyBusy != shadowAllyBusy) {
+				shadowAllyBusy = allyBusy;
+				busy = Integer.toString(allyBusy);
+			}
 
 			String sig = heroStateSignature();
 			if (sig != null && !sig.equals(shadowHeroSig)) {
@@ -1751,11 +1870,28 @@ public class CoopSession {
 			}
 		}
 
+		ArrayList<int[]> spriteStates = new ArrayList<>();
+		synchronized (stateQueue) {
+			while (!stateQueue.isEmpty() && spriteStates.size() < 48) {
+				spriteStates.add(stateQueue.poll());
+			}
+		}
+
+		ArrayList<String> texts = new ArrayList<>();
+		synchronized (textQueue) {
+			while (!textQueue.isEmpty() && texts.size() < 24) {
+				texts.add(textQueue.poll());
+			}
+		}
+
 		if (spawn.length() == 0 && move.length() == 0 && hp.length() == 0
 				&& state.length() == 0
 				&& die.length() == 0 && heap.length() == 0 && heapDel.length() == 0
 				&& cells == null && heroState == null && buffs.length() == 0
-				&& logs.isEmpty() && sounds.isEmpty() && attacks.isEmpty() && !qChanged) {
+				&& logs.isEmpty() && sounds.isEmpty() && attacks.isEmpty() && !qChanged
+				&& emo.length() == 0 && plants.length() == 0 && traps.length() == 0
+				&& blobs.length() == 0 && busy == null
+				&& spriteStates.isEmpty() && texts.isEmpty()) {
 			return;
 		}
 		StringBuilder msg = new StringBuilder("{\"type\":\"delta\"");
@@ -1769,6 +1905,30 @@ public class CoopSession {
 		if (cells != null) msg.append(",\"cells\":[").append(cells).append(']');
 		if (heroState != null) msg.append(",\"heroState\":").append(heroState);
 		if (buffs.length() > 0) msg.append(",\"buffs\":[").append(buffs).append(']');
+		if (emo.length() > 0) msg.append(",\"emo\":[").append(emo).append(']');
+		if (plants.length() > 0) msg.append(",\"plants\":[").append(plants).append(']');
+		if (traps.length() > 0) msg.append(",\"traps\":[").append(traps).append(']');
+		if (blobs.length() > 0) msg.append(",\"blobs\":[").append(blobs).append(']');
+		if (busy != null) msg.append(",\"busy\":[").append(busy).append(']');
+		if (!spriteStates.isEmpty()) {
+			msg.append(",\"sst\":[");
+			String sep = "";
+			for (int[] st : spriteStates) {
+				msg.append(sep).append('[').append(st[0]).append(',')
+						.append(st[1]).append(',').append(st[2]).append(']');
+				sep = ",";
+			}
+			msg.append(']');
+		}
+		if (!texts.isEmpty()) {
+			msg.append(",\"txt\":[");
+			String sep = "";
+			for (String t : texts) {
+				msg.append(sep).append(t);
+				sep = ",";
+			}
+			msg.append(']');
+		}
 		if (!logs.isEmpty()) {
 			msg.append(",\"log\":[");
 			String sep = "";
@@ -1901,6 +2061,49 @@ public class CoopSession {
 		}
 	}
 
+	//coop32: buff-driven sprite visuals (CharSprite.add/remove of a
+	//State: burning, frozen, paralysed, invisible, ...). The guest's
+	//buffs are data only, so the switch itself is forwarded. Entries
+	//are {actor id, State ordinal, 1 add / 0 remove}. Bounded, drops
+	//rather than grows; a floor snapshot re-derives every state from
+	//the restored buffs anyway.
+	private static final ArrayDeque<int[]> stateQueue = new ArrayDeque<>();
+
+	public static void noteSpriteState(Char ch, CharSprite.State st, boolean add) {
+		if (!active || role != Role.HOST || !started) return;
+		if (ch == null || st == null) return;
+		synchronized (stateQueue) {
+			if (stateQueue.size() < 96) {
+				stateQueue.add(new int[]{ch.id(), st.ordinal(), add ? 1 : 0});
+			}
+		}
+	}
+
+	//coop32: floating sprite text (damage numbers, "dodged", status
+	//words), already formatted. Entries are prebuilt JSON arrays
+	//[id,color,"text",icon].
+	private static final ArrayDeque<String> textQueue = new ArrayDeque<>();
+
+	public static void noteSpriteStatus(Char ch, int color, String text, int icon) {
+		if (!active || role != Role.HOST || !started) return;
+		if (ch == null || text == null) return;
+		String entry = "[" + ch.id() + "," + color + ",\"" + escJson(text) + "\"," + icon + "]";
+		synchronized (textQueue) {
+			if (textQueue.size() < 48) {
+				textQueue.add(entry);
+			}
+		}
+	}
+
+	//coop32: whether player 2's character has work in flight, from
+	//the host's deltas. Drives the guest's BusyIndicator (the guest's
+	//Dungeon.hero is a puppet whose ready flag never moves).
+	private static volatile boolean guestAllyBusy = false;
+
+	public static boolean guestBusy() {
+		return guestAllyBusy;
+	}
+
 	private static void detachLogListener() {
 		GLog.update.remove(logListener);
 	}
@@ -1910,6 +2113,10 @@ public class CoopSession {
 			shadowEnts.clear();
 			shadowHeaps.clear();
 			shadowBuffs.clear();
+			shadowPlants.clear();
+			shadowTraps.clear();
+			shadowBlobs.clear();
+			shadowAllyBusy = -1;
 			shadowMap = null;
 			shadowHeroSig = null;
 			shadowQHero = null;
@@ -1924,6 +2131,13 @@ public class CoopSession {
 		synchronized (logQueue) {
 			logQueue.clear();
 		}
+		synchronized (stateQueue) {
+			stateQueue.clear();
+		}
+		synchronized (textQueue) {
+			textQueue.clear();
+		}
+		guestAllyBusy = false;
 		guestHeroTicks = 0;
 		guestAllyTicks = 0;
 		guestIntentSent = false;
@@ -2154,15 +2368,26 @@ public class CoopSession {
 				if (f.size() < 2) continue;
 				Char ch = findPuppet(leafInt(f.get(0), -1));
 				if (!(ch instanceof Mob)) continue;
-				Mob mob = (Mob) ch;
-				int idx = leafInt(f.get(1), -1);
-				boolean wasSleeping = mob.state == mob.SLEEPING;
-				if (applyPuppetState(mob, idx) && idx == 2 && wasSleeping
-						&& mob.sprite != null) {
-					//the "!" pop the host's mob shows when it
-					//notices the hero
-					mob.sprite.showAlert();
-				}
+				//coop32: the AI state only drives the sleep emote
+				//(MobSprite.update). The "!" / "?" emotes are NOT
+				//derived from it any more: the host's own sprite
+				//clears them in Mob.act, which a puppet never runs,
+				//so the old showAlert-on-wake here could never be
+				//undone. They are mirrored from the "emo" section.
+				applyPuppetState((Mob) ch, leafInt(f.get(1), -1));
+			}
+		}
+
+		//coop32: the host sprite's emote, exactly (1 "!", 2 "?",
+		//3 investigate, 0 none — see CharSprite.coopEmoCode)
+		body = arrayBody(line, "emo");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 2) continue;
+				Char ch = findPuppet(leafInt(f.get(0), -1));
+				if (ch == null || ch.sprite == null) continue;
+				ch.sprite.coopApplyEmo(leafInt(f.get(1), 0));
 			}
 		}
 
@@ -2205,12 +2430,16 @@ public class CoopSession {
 				if (isNew) {
 					heap = new Heap();
 					heap.pos = pos;
-					try {
-						heap.type = Heap.Type.valueOf(leafStr(f.get(1)));
-					} catch (Exception e) {
-						heap.type = Heap.Type.HEAP;
-					}
 					Dungeon.level.heaps.put(pos, heap);
+				}
+				//coop32: the type applies to existing heaps too. It
+				//used to be set only on creation, so a type change
+				//(a chest/tomb/skeleton opened into a plain heap, a
+				//crystal chest emptied) never reached the guest
+				try {
+					heap.type = Heap.Type.valueOf(leafStr(f.get(1)));
+				} catch (Exception e) {
+					if (isNew) heap.type = Heap.Type.HEAP;
 				}
 				//the display shows the top item only: rebuild it
 				//from the class name, like the mob spawns above
@@ -2233,7 +2462,11 @@ public class CoopSession {
 				//A delta-made heap starts unseen, so without this
 				//an enemy's drop in player 2's plain sight stays
 				//invisible until fog next refreshes.
-				if (Dungeon.level.heroFOV[pos]) {
+				//coop32: plus the host's own seen flag (field 4): a
+				//heap player 1 discovered after the snapshot is
+				//seen on the guest too (explored memory is shared)
+				if (Dungeon.level.heroFOV[pos]
+						|| (f.size() >= 5 && leafInt(f.get(4), 0) == 1)) {
 					heap.seen = true;
 				}
 				if (isNew) {
@@ -2351,18 +2584,126 @@ public class CoopSession {
 				if (ch == null || ch.sprite == null) continue;
 				int cell = leafInt(f.get(1), -1);
 				if (cell < 0) continue;
-				//replay the animation the host's sprite played.
-				//The sprite hook fires here too, but it only
-				//forwards on the host, so this cannot loop.
-				int kind = leafInt(f.get(2), 0);
-				if (kind == 1) {
-					ch.sprite.zap(cell);
-				} else if (kind == 2) {
-					ch.sprite.operate(cell);
+				//coop32: replay through puppetReplay, NOT the
+				//sprite's attack()/zap()/operate(): mob sprite
+				//overrides and the base onComplete call back into
+				//the simulation (Mob.onAttackComplete strikes the
+				//restored enemy field, ShamanSprite's bolt runs
+				//Shaman.onZapComplete, ...). puppetReplay plays
+				//the body animation only and settles to idle.
+				ch.sprite.puppetReplay(leafInt(f.get(2), 0), cell);
+			}
+		}
+
+		//coop32: buff-driven sprite states, as switched on the host
+		body = arrayBody(line, "sst");
+		if (body != null) {
+			CharSprite.State[] states = CharSprite.State.values();
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 3) continue;
+				Char ch = findPuppet(leafInt(f.get(0), -1));
+				int ord = leafInt(f.get(1), -1);
+				if (ch == null || ch.sprite == null || ord < 0 || ord >= states.length) continue;
+				if (leafInt(f.get(2), 0) == 1) {
+					ch.sprite.add(states[ord]);
 				} else {
-					ch.sprite.attack(cell);
+					ch.sprite.remove(states[ord]);
 				}
 			}
+		}
+
+		//coop32: floating sprite text. showStatusWithIcon does its
+		//own visibility test against the guest's view.
+		body = arrayBody(line, "txt");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 4) continue;
+				Char ch = findPuppet(leafInt(f.get(0), -1));
+				if (ch == null || ch.sprite == null || ch.sprite.parent == null) continue;
+				String text = leafStr(f.get(2));
+				if (text.isEmpty()) continue;
+				ch.sprite.showStatusWithIcon(leafInt(f.get(1), CharSprite.DEFAULT),
+						text, leafInt(f.get(3), 0));
+			}
+		}
+
+		//coop32: plants by cell. [cell,"class"] places or replaces,
+		//[cell,""] removes (trampled, triggered, withered)
+		body = arrayBody(line, "plants");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 2) continue;
+				int pos = leafInt(f.get(0), -1);
+				if (pos < 0 || pos >= Dungeon.level.length()) continue;
+				String cls = leafStr(f.get(1));
+				if (cls.isEmpty()) {
+					Dungeon.level.uproot(pos);
+					continue;
+				}
+				Class<?> c = Reflection.forName(cls);
+				if (c == null || !Plant.class.isAssignableFrom(c)) continue;
+				Plant plant = (Plant) Reflection.newInstance(c);
+				if (plant == null) continue;
+				plant.pos = pos;
+				Dungeon.level.plants.put(pos, plant);
+				GameScene.plantSeed(pos);
+				GameScene.updateMap(pos);
+			}
+		}
+
+		//coop32: traps by cell, [cell,"class",visible,active] or
+		//[cell,""]. Discovery also changes the terrain (cells
+		//section); the visible/active flags drive the trap tile.
+		body = arrayBody(line, "traps");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 2) continue;
+				int pos = leafInt(f.get(0), -1);
+				if (pos < 0 || pos >= Dungeon.level.length()) continue;
+				String cls = leafStr(f.get(1));
+				if (cls.isEmpty()) {
+					Dungeon.level.traps.remove(pos);
+					GameScene.updateMap(pos);
+					continue;
+				}
+				Trap trap = Dungeon.level.traps.get(pos);
+				if (trap == null || !trap.getClass().getName().equals(cls)) {
+					Class<?> c = Reflection.forName(cls);
+					if (c == null || !Trap.class.isAssignableFrom(c)) continue;
+					trap = (Trap) Reflection.newInstance(c);
+					if (trap == null) continue;
+					trap.set(pos);
+					Dungeon.level.traps.put(pos, trap);
+				}
+				if (f.size() >= 4) {
+					trap.visible = leafInt(f.get(2), 0) == 1;
+					trap.active = leafInt(f.get(3), 1) == 1;
+				}
+				GameScene.updateMap(pos);
+			}
+		}
+
+		//coop32: blobs (gases, fire, webs, ...) as their full cell
+		//contents. The guest's blobs never evolve (puppetMode parks
+		//the actor thread), so without this a gas froze at its
+		//snapshot state and a new one never appeared.
+		body = arrayBody(line, "blobs");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 2) continue;
+				applyPuppetBlob(leafStr(f.get(0)), splitTopLevel(stripBrackets(f.get(1))));
+			}
+		}
+
+		//coop32: player 2's busy flag, for the guest's spinner
+		body = arrayBody(line, "busy");
+		if (body != null) {
+			guestAllyBusy = leafInt(stripBrackets(body).trim(), 0) == 1;
 		}
 
 		if ((allyMoved || cellsChanged) && ShatteredPixelDungeon.scene() instanceof GameScene) {
@@ -2391,6 +2732,46 @@ public class CoopSession {
 			case 3: mob.state = mob.FLEEING; return true;
 			case 4: mob.state = mob.PASSIVE; return true;
 			default: return false;
+		}
+	}
+
+	//coop32, guest only: overwrite a blob's cells with the host's
+	//(flat cell,amount pairs; empty = gone/spent). A blob the guest
+	//doesn't have yet is created the way the engine seeds one and
+	//its emitter added to the scene; the emitter reads cur/area
+	//every frame, so rewriting them is the whole visual update.
+	@SuppressWarnings("unchecked")
+	private static void applyPuppetBlob(String clsName, ArrayList<String> pairs) {
+		Class<?> c = Reflection.forName(clsName);
+		if (c == null || !Blob.class.isAssignableFrom(c)) return;
+		Level level = Dungeon.level;
+		Blob blob = level.blobs.get(c);
+		boolean isNew = blob == null;
+		if (isNew) {
+			if (pairs.size() < 2) return; //nothing to show
+			blob = (Blob) Reflection.newInstance(c);
+			if (blob == null) return;
+			level.blobs.put((Class<? extends Blob>) c, blob);
+		}
+		if (blob.cur == null || blob.cur.length != level.length()) {
+			//sizes cur/off (seed with 0 adds nothing)
+			blob.seed(level, 0, 0);
+		}
+		int[] cur = blob.cur;
+		Arrays.fill(cur, 0);
+		int volume = 0;
+		for (int i = 0; i + 1 < pairs.size(); i += 2) {
+			int cell = leafInt(pairs.get(i), -1);
+			int amount = leafInt(pairs.get(i + 1), 0);
+			if (cell < 0 || cell >= cur.length || amount <= 0) continue;
+			cur[cell] = amount;
+			volume += amount;
+		}
+		blob.volume = volume;
+		blob.area.setEmpty();
+		if (volume > 0) blob.setupArea();
+		if (isNew && ShatteredPixelDungeon.scene() instanceof GameScene) {
+			GameScene.add(blob);
 		}
 	}
 
