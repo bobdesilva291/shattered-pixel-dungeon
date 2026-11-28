@@ -23,6 +23,7 @@ package com.shatteredpixel.shatteredpixeldungeon.coop;
 
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.ShatteredPixelDungeon;
+import com.shatteredpixel.shatteredpixeldungeon.Statistics;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff;
@@ -33,10 +34,16 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.items.Item;
+import com.shatteredpixel.shatteredpixeldungeon.items.potions.Potion;
+import com.shatteredpixel.shatteredpixeldungeon.items.rings.Ring;
+import com.shatteredpixel.shatteredpixeldungeon.items.scrolls.Scroll;
+import com.shatteredpixel.shatteredpixeldungeon.journal.Notes;
 import com.shatteredpixel.shatteredpixeldungeon.levels.Level;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.TitleScene;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.PlayerAllySprite;
+import com.shatteredpixel.shatteredpixeldungeon.ui.QuickSlotButton;
+import com.shatteredpixel.shatteredpixeldungeon.ui.Toolbar;
 import com.shatteredpixel.shatteredpixeldungeon.utils.GLog;
 import com.watabou.noosa.Game;
 import com.watabou.utils.Bundle;
@@ -1190,10 +1197,14 @@ public class CoopSession {
 
 	//the whole current floor as one base64 string: everything the
 	//guest needs to rebuild the floor as a display. Mirrors the
-	//minimal set Dungeon.saveGame assembles (seed/depth/branch/
-	//gold, the hero via Hero.storeInBundle, the level via
+	//set Dungeon.saveGame assembles (seed/depth/branch/gold, the
+	//hero via Hero.storeInBundle, the level via
 	//Level.storeInBundle), serialized with Bundle.write — the
 	//same format the save files use, read back with Bundle.read.
+	//The run-scoped statics ride along too: the guest's
+	//GameScene reads the journal (key display) and renders
+	//scrolls/potions/rings with this run's identification
+	//assignments, exactly as Dungeon.loadGame restores them.
 	private static String snapshotFloor() {
 		try {
 			Bundle bundle = new Bundle();
@@ -1201,8 +1212,15 @@ public class CoopSession {
 			bundle.put("depth", Dungeon.depth);
 			bundle.put("branch", Dungeon.branch);
 			bundle.put("gold", Dungeon.gold);
+			bundle.put("energy", Dungeon.energy);
+			bundle.put("challenges", Dungeon.challenges);
 			bundle.put("hero", Dungeon.hero);
 			bundle.put("level", Dungeon.level);
+			Statistics.storeInBundle(bundle);
+			Notes.storeInBundle(bundle);
+			Scroll.save(bundle);
+			Potion.save(bundle);
+			Ring.save(bundle);
 			Actor.storeNextID(bundle);
 			ByteArrayOutputStream out = new ByteArrayOutputStream();
 			Bundle.write(bundle, out);
@@ -1704,10 +1722,24 @@ public class CoopSession {
 		if (bundle == null) return;
 		Actor.clear();
 		Actor.restoreNextID(bundle);
+		//mirror Dungeon.loadGame's run-state setup: without it
+		//the journal's record list stays null and GameScene's
+		//key display crashes on entry, and unidentified
+		//scrolls/potions/rings render with the wrong labels
+		Dungeon.quickslot.reset();
+		QuickSlotButton.reset();
+		Toolbar.swappedQuickslots = false;
 		Dungeon.seed = bundle.getLong("seed");
 		Dungeon.depth = bundle.getInt("depth");
 		Dungeon.branch = bundle.getInt("branch");
 		Dungeon.gold = bundle.getInt("gold");
+		Dungeon.energy = bundle.getInt("energy");
+		Dungeon.challenges = bundle.getInt("challenges");
+		Scroll.restore(bundle);
+		Potion.restore(bundle);
+		Ring.restore(bundle);
+		Notes.restoreFromBundle(bundle);
+		Statistics.restoreFromBundle(bundle);
 		Dungeon.hero = (Hero) bundle.get("hero");
 		Dungeon.level = (Level) bundle.get("level");
 		if (Dungeon.hero == null || Dungeon.level == null) return;
