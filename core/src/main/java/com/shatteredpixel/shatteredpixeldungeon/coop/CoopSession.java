@@ -473,6 +473,8 @@ public class CoopSession {
 				if (role != Role.HOST) return;
 				synchronized (queueLock) {
 					slotAlly = null;
+					PlayerAlly a = PlayerAlly.findAlly();
+					if (a != null) allyHorizon = a.time();
 					recomputeSlotTicksLocked();
 				}
 				break;
@@ -598,6 +600,16 @@ public class CoopSession {
 	//for the queue readout
 	private static float hostHeroSlotTicks = 0;
 	private static float hostAllySlotTicks = 0;
+	//the time budget (coop26): each player's commitment horizon,
+	//in their own character's actor-time. Queueing an order sets
+	//the horizon to the character's current time plus the order's
+	//planned cost: the player has authorized the world to run
+	//until their character's clock reaches that point. The gate
+	//(partnerCommitted) and the readout are both stated against
+	//these horizons, in the engine's own currency, so they hold
+	//for every action type the game has, not just walking.
+	private static float heroHorizon = 0;
+	private static float allyHorizon = 0;
 
 	private static void resetQueueState() {
 		synchronized (queueLock) {
@@ -605,6 +617,8 @@ public class CoopSession {
 			slotAlly = null;
 			hostHeroSlotTicks = 0;
 			hostAllySlotTicks = 0;
+			heroHorizon = 0;
+			allyHorizon = 0;
 		}
 	}
 
@@ -628,13 +642,22 @@ public class CoopSession {
 		return totalTicks(false);
 	}
 
-	//host only
+	//host only. The readout is the player's remaining committed
+	//time: the larger of the action-based estimate (in-flight
+	//remainder + the slotted order's planned cost, which tracks
+	//an action that overruns its plan) and the raw budget left
+	//(horizon minus the character's clock, which tracks a plan
+	//that finished early and is being waited out).
 	private static float totalTicks(boolean heroSide) {
 		float slot;
+		float horizon;
 		synchronized (queueLock) {
 			slot = heroSide ? hostHeroSlotTicks : hostAllySlotTicks;
+			horizon = heroSide ? heroHorizon : allyHorizon;
 		}
-		return simTicks(heroSide) + slot;
+		Char ch = heroSide ? Dungeon.hero : PlayerAlly.findAlly();
+		float budget = ch != null ? Math.max(horizon - ch.time(), 0) : 0;
+		return Math.max(simTicks(heroSide) + slot, budget);
 	}
 
 	//whether the clear (X) button has anything to take back for
@@ -645,7 +668,9 @@ public class CoopSession {
 			return guestIntentSent;
 		}
 		synchronized (queueLock) {
-			return slotHero != null;
+			if (slotHero != null) return true;
+			Hero h = Dungeon.hero;
+			return h != null && heroHorizon > h.time() + 0.001f;
 		}
 	}
 
@@ -688,6 +713,29 @@ public class CoopSession {
 	//the input points themselves. Either way the party is woken
 	//afterwards, because if a character is parked this input may
 	//be the one it was waiting for.
+	//the planned cost of an order, priced the way the readout
+	//prices it: a wait is one tick, a cell order is the path cost
+	//from where the character stands now
+	private static float plannedCost(Char ch, Order o) {
+		if (ch == null) return 0;
+		if ("WAIT".equals(o.kind)) return Actor.TICK;
+		return cellCost(ch, ch.pos, o.cell);
+	}
+
+	//sets a player's commitment horizon from an order just
+	//queued: their character's clock plus the order's planned
+	//cost. Replacing an order replaces the budget with it.
+	//Caller must hold queueLock.
+	private static void setHorizonLocked(boolean heroSide, Char ch, Order o) {
+		if (ch == null) return;
+		float horizon = ch.time() + plannedCost(ch, o);
+		if (heroSide) {
+			heroHorizon = horizon;
+		} else {
+			allyHorizon = horizon;
+		}
+	}
+
 	private static void hostRouteInput(boolean heroSide, Order o) {
 		if (!active || role != Role.HOST) return;
 		Char ch = heroSide ? Dungeon.hero : PlayerAlly.findAlly();
@@ -712,6 +760,7 @@ public class CoopSession {
 				} else {
 					slotAlly = null;
 				}
+				setHorizonLocked(heroSide, ch, o);
 				recomputeSlotTicksLocked();
 			}
 		} else {
@@ -721,6 +770,7 @@ public class CoopSession {
 				} else {
 					slotAlly = o;
 				}
+				setHorizonLocked(heroSide, ch, o);
 				recomputeSlotTicksLocked();
 			}
 		}
@@ -739,6 +789,10 @@ public class CoopSession {
 		if (role == Role.HOST) {
 			synchronized (queueLock) {
 				slotHero = null;
+				//taking the queue back takes the commitment back:
+				//the budget shrinks to what has already been spent
+				Hero h = Dungeon.hero;
+				if (h != null) heroHorizon = h.time();
 				recomputeSlotTicksLocked();
 			}
 		} else if (role == Role.GUEST) {
@@ -781,88 +835,127 @@ public class CoopSession {
 		return o;
 	}
 
-	//the both-must-queue gate (coop24, Micah's rule; extended to
-	//every step in coop25): time may flow for a character only
-	//while BOTH players have an action queued or in flight. The
-	//partner counts as having work with a slotted order or an
+	//the commitment test (coop26, the time-budget model): is the
+	//partner still authorizing the world to run? A player is
+	//committed while any of these hold: an order slotted, an
 	//action in flight (the engine's own state: Hero.curAction,
-	//the ally's order fields), and a partner that is dead or gone
-	//always counts: there is nothing to wait for on its behalf.
-	//The gate is consulted in-sim at every decision point: at a
+	//the ally's order fields), or unspent budget: their horizon
+	//is still ahead of their character's clock, meaning they
+	//queued more time than their actions have used so far. A
+	//partner that is dead or gone is always committed: there is
+	//nothing to wait for on its behalf.
+	//
+	//The test is consulted in-sim at every decision point: at a
 	//character's input point (may I start my queued action?) and
 	//at every step boundary of an action already in flight (may
-	//I take my next step?). The second consultation is the one
-	//that makes a 5-step walk and a 7-step walk queued together
-	//advance together: when the shorter commitment runs out, the
-	//longer action SUSPENDS at its next step boundary, parked
-	//with the action kept, until the partner queues again. A
-	//gate that fails parks the character, which sleeps the actor
-	//thread: that sleep IS the pause the rule wants, and the
-	//partner's next input wakes it (wakeParty) to re-evaluate
-	//here.
-	public static boolean partnerHasWork(boolean heroSide) {
+	//I take my next step?). Because it is stated in time, it
+	//covers every action uniformly: a 5-step and a 7-step walk
+	//queued together advance together and the longer one
+	//suspends when the shorter budget runs out; an action that
+	//finishes before its budget leaves the remainder to be
+	//waited out at the input point (see heroInputPoint), so the
+	//world runs on exactly the time both players committed, no
+	//more and no less. A failed test parks the character, which
+	//sleeps the actor thread: that sleep IS the pause, and the
+	//partner's next input wakes it (wakeParty) to re-evaluate.
+	public static boolean partnerCommitted(boolean heroSide) {
 		synchronized (queueLock) {
 			if (heroSide ? slotAlly != null : slotHero != null) return true;
 		}
 		if (heroSide) {
 			PlayerAlly ally = PlayerAlly.findAlly();
-			return ally == null || !ally.isAlive() || ally.hasOrders();
+			if (ally == null || !ally.isAlive()) return true;
+			if (ally.hasOrders()) return true;
+			synchronized (queueLock) {
+				return allyHorizon > ally.time() + 0.001f;
+			}
 		} else {
 			Hero hero = Dungeon.hero;
-			return hero == null || !hero.isAlive() || hero.curAction != null;
+			if (hero == null || !hero.isAlive()) return true;
+			if (hero.curAction != null) return true;
+			synchronized (queueLock) {
+				return heroHorizon > hero.time() + 0.001f;
+			}
 		}
 	}
 
 	//called on the actor thread from Hero.act()'s input point.
-	//With a slotted order AND the gate open: set the order up
-	//exactly as a tap would (a cell order via Hero.handle, which
-	//the caller then steps in the same act() call; a wait order
-	//spends its time here via Hero.rest, exactly like the wait
-	//button) and answer FED. Otherwise PARK: with no order there
-	//is nothing to start, and with the gate closed the order
-	//stays in its slot until the partner queues (their input
-	//wakes us and we re-evaluate). Note the slot is only consumed
-	//once the gate passes, so a parked character never loses its
-	//queued action. O(1): a slot peek/take and at most one
-	//vanilla input call, no I/O, no sleeps.
+	//With a slotted order AND the partner committed: set the
+	//order up exactly as a tap would (a cell order via
+	//Hero.handle, which the caller then steps in the same act()
+	//call; a wait order spends its time here via Hero.rest,
+	//exactly like the wait button) and answer FED. With the
+	//partner uncommitted, PARK with the order kept in its slot.
+	//With no order but unspent budget (an earlier action
+	//finished before the time its player committed): spend the
+	//remainder waiting, so the world runs out exactly the
+	//committed time, and answer FED (the spend self-nexts, like
+	//a wait). Otherwise PARK. O(1): a slot peek/take and at most
+	//one vanilla input call, no I/O, no sleeps.
 	public static int heroInputPoint(Hero hero) {
 		if (!active || hero == null) return INPUT_PARK;
+		boolean hasSlot;
 		synchronized (queueLock) {
-			if (slotHero == null) return INPUT_PARK;
+			hasSlot = slotHero != null;
 		}
-		if (!partnerHasWork(true)) return INPUT_PARK;
-		Order o = takeSlot(true);
-		if (o == null) return INPUT_PARK;
-		if ("WAIT".equals(o.kind)) {
-			hero.rest(false);
+		if (hasSlot) {
+			if (!partnerCommitted(true)) return INPUT_PARK;
+			Order o = takeSlot(true);
+			if (o == null) return INPUT_PARK;
+			if ("WAIT".equals(o.kind)) {
+				hero.rest(false);
+				return INPUT_FED;
+			}
+			hero.handle(o.cell);
+			//if the order couldn't start an action (a target that
+			//vanished, an unreachable cell) it is consumed anyway
+			//and the hero parks at the tail, like a fizzled tap
 			return INPUT_FED;
 		}
-		hero.handle(o.cell);
-		//if the order couldn't start an action (a target that
-		//vanished, an unreachable cell) it is consumed anyway and
-		//the hero parks at the tail, like a fizzled tap in vanilla
-		return INPUT_FED;
+		float remaining;
+		synchronized (queueLock) {
+			remaining = heroHorizon - hero.time();
+		}
+		if (remaining > 0.001f) {
+			hero.busy();
+			hero.spendAndNext(remaining);
+			return INPUT_FED;
+		}
+		return INPUT_PARK;
 	}
 
 	//called on the actor thread from PlayerAlly.act()'s input
 	//point: the heroInputPoint pattern for player 2's character,
 	//feeding the order into the ally's order fields exactly as a
 	//tap would (handleCell/queueWait); the caller then executes
-	//one step of it.
+	//one step of it. The budget remainder is spent standing
+	//still, the ally's own spend.
 	public static int allyInputPoint(PlayerAlly ally) {
 		if (!active || ally == null) return INPUT_PARK;
+		boolean hasSlot;
 		synchronized (queueLock) {
-			if (slotAlly == null) return INPUT_PARK;
+			hasSlot = slotAlly != null;
 		}
-		if (!partnerHasWork(false)) return INPUT_PARK;
-		Order o = takeSlot(false);
-		if (o == null) return INPUT_PARK;
-		if ("WAIT".equals(o.kind)) {
-			ally.queueWait();
+		if (hasSlot) {
+			if (!partnerCommitted(false)) return INPUT_PARK;
+			Order o = takeSlot(false);
+			if (o == null) return INPUT_PARK;
+			if ("WAIT".equals(o.kind)) {
+				ally.queueWait();
+				return INPUT_FED;
+			}
+			//a fizzled order parks, like the hero's fizzled tap
+			return ally.handleCell(o.cell) ? INPUT_FED : INPUT_PARK;
+		}
+		float remaining;
+		synchronized (queueLock) {
+			remaining = allyHorizon - ally.time();
+		}
+		if (remaining > 0.001f) {
+			ally.spend(remaining);
 			return INPUT_FED;
 		}
-		ally.handleCell(o.cell);
-		return INPUT_FED;
+		return INPUT_PARK;
 	}
 
 	//releases whichever character is parked, if any: next() is a
@@ -909,6 +1002,14 @@ public class CoopSession {
 			slotAlly = null;
 			hostHeroSlotTicks = 0;
 			hostAllySlotTicks = 0;
+			//an interrupt cancels both commitments too: both
+			//budgets shrink to what has already been spent, so
+			//the world pauses at the next step boundary until
+			//both players queue again
+			Hero h = Dungeon.hero;
+			heroHorizon = h != null ? h.time() : 0;
+			PlayerAlly a = PlayerAlly.findAlly();
+			allyHorizon = a != null ? a.time() : 0;
 		}
 		if (cleared) {
 			GLog.w("Interrupted: both queues cleared.");

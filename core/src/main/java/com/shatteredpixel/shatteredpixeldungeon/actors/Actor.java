@@ -169,6 +169,13 @@ public abstract class Actor implements Bundlable {
 	public static float now(){
 		return now;
 	}
+
+	//multiplayer fork: the co-op session budgets each player's
+	//committed time against the player's own counter, so it
+	//needs read access to it (the counter itself stays private)
+	public float time(){
+		return time;
+	}
 	
 	public static synchronized void clear() {
 		

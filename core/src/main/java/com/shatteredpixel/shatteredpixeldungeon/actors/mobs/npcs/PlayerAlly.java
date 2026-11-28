@@ -367,7 +367,7 @@ public class PlayerAlly extends DirectableAlly {
 		//flight, time must pause: park here, order fields kept,
 		//so an in-flight order suspends at its step boundary and
 		//resumes when the hero queues again.
-		if (CoopSession.active && !CoopSession.partnerHasWork(false)) {
+		if (CoopSession.active && !CoopSession.partnerCommitted(false)) {
 			awaitingInput = true;
 			if (CoopSession.isGuest() && sprite != null) {
 				Camera.main.panFollow(sprite, 5f);
@@ -456,7 +456,14 @@ public class PlayerAlly extends DirectableAlly {
 				fedFromQueue = true;
 				int input = CoopSession.allyInputPoint(this);
 				if (input == CoopSession.INPUT_FED) {
-					continue;
+					//an order was fed: loop back and execute a step
+					//of it. If the feed spent this turn itself (the
+					//budget remainder being waited out), there is
+					//no order to step: the turn is simply spent.
+					if (hasOrders()) {
+						continue;
+					}
+					return true;
 				}
 				//park like the controlled ally does, until input
 				//releases us: either we have no order yet, or ours

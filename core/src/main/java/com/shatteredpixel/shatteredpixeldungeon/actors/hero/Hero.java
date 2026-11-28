@@ -963,7 +963,7 @@ public class Hero extends Char {
 
 				actResult = false;
 
-			} else if (CoopSession.active && !CoopSession.partnerHasWork( true )) {
+			} else if (CoopSession.active && !CoopSession.partnerCommitted( true )) {
 
 				//multiplayer fork (coop25): the step gate. The
 				//partner has nothing queued or in flight, so this
