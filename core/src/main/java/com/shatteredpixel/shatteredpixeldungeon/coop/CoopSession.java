@@ -54,32 +54,43 @@ import java.util.function.Consumer;
 //
 //There is no driver thread: the game's own Actor system is the
 //scheduler. Each character, at its in-sim input point (where local
-//play would park it for input), feeds from its queue instead: the
-//hero from player 1's queue in Hero.act(), player 2's character
-//from its queue in PlayerAlly.act(). One order is consumed per
-//input point and executed by the game's own action code, one step
-//per turn, so both players advance simultaneously, interleaved
-//with enemies by accumulated time, at their real speeds.
+//play would park it for input), feeds its one slotted action
+//instead: the hero from player 1's slot in Hero.act(), player 2's
+//character from its slot in PlayerAlly.act(). The action is
+//executed by the game's own action code, one step per turn, so
+//both players advance simultaneously, interleaved with enemies by
+//accumulated time, at their real speeds.
 //
-//A character whose queue is empty parks, exactly like a local
+//Like the base game, each player has ONE current action, not a
+//list: a fresh click replaces the previous action. A click for a
+//character with nothing in flight replaces its pending slot (which
+//becomes the live slot at the next freeze merge); a click for a
+//character mid-action becomes a redirect, broadcast by the host
+//with the in-flight action's serial and an effective time a short
+//delay out, and applied in-sim at the first actuation at or after
+//that time, exactly like a click landing mid-action in local play.
+//
+//A character with no action to feed parks, exactly like a local
 //player who hasn't clicked yet, and a parked character freezes the
-//whole actor thread: time stops for everyone until both queues
-//have orders again. A park is a freeze point. The first park of a
+//whole actor thread: time stops for everyone until both characters
+//have work again. A park is a freeze point. The first park of a
 //freeze episode runs a checkpoint (both clients hash the state and
 //cross-check for desyncs), and the host uses the freeze to merge
-//the players' appends into the live queues and broadcast them;
-//when the broadcast leaves both queues non-empty, the parked
-//character is released and play resumes.
+//the players' pending slots into the live slots and broadcast
+//them; a parked character is released when it has a live action
+//and the other character has work (a live action or one in
+//flight), and play resumes.
 //
-//Appends never touch the live queues directly. The host keeps a
-//pending buffer of appends (its own inputs directly, the guest's
-//via qadd messages) and merges them only at freeze points, so the
-//live queues change only at identical logical points on both
-//clients (in-sim consumption, in-sim interrupt zeroing, and the
-//freeze broadcast). An interrupt for either character (damage, an
-//attack whiff, a newly seen enemy) zeroes both live queues and the
-//host's pending buffer, in-sim, identically on both clients.
-//Entirely inert when no session is active.
+//Inputs never touch the live slots directly. The host sequences
+//every input (its own directly, the guest's via qadd messages)
+//into a pending slot or a redirect, and pending slots merge into
+//the live slots only at freeze points, so the live slots change
+//only at identical logical points on both clients (in-sim
+//consumption, in-sim interrupt zeroing, and the freeze broadcast).
+//An interrupt for either character (damage, an attack whiff, a
+//newly seen enemy) zeroes both live slots, the host's pending
+//slots, and any stored redirects, in-sim, identically on both
+//clients. Entirely inert when no session is active.
 public class CoopSession {
 
 	public enum Role { HOST, GUEST }
@@ -423,37 +434,54 @@ public class CoopSession {
 				break;
 			}
 			case "qadd": {
-				//host only: the guest appends one order to player 2's
-				//pending buffer. Appends merge into the live queues
-				//only at freeze points, never mid-flow.
+				//host only: the guest's click for player 2's
+				//character. The host sequences it like its own
+				//inputs: a pending-slot replace, or a redirect when
+				//the character is mid-action. Nothing merges into
+				//the live slots outside freeze points.
 				if (role != Role.HOST) return;
 				Order o = decodeOrder(jsonStr(line, "order"));
 				if (o == null) return;
-				synchronized (queueLock) {
-					pendingAllyQueue.add(o);
-					recomputePendingTicksLocked();
-				}
-				broadcastQueueInfo();
-				//if the game is frozen, this append may be the one
-				//that unfreezes it: merge and broadcast right away
-				hostMergeAndMaybeRelease();
+				hostSequenceInput(false, o);
 				break;
 			}
 			case "qclear": {
-				//host only: the guest empties its pending appends.
-				//Live queues belong to the running simulation and are
+				//host only: the guest takes back its pending slot
+				//and any stored redirect for its character. Live
+				//slots belong to the running simulation and are
 				//never cleared from outside it.
 				if (role != Role.HOST) return;
 				synchronized (queueLock) {
-					pendingAllyQueue.clear();
+					pendingAlly = null;
+					allyRedirect = null;
 					recomputePendingTicksLocked();
 				}
 				broadcastQueueInfo();
+				break;
+			}
+			case "redirect": {
+				//guest only: the host sequenced a click against a
+				//character's in-flight action. Stored as-is; the
+				//in-sim apply check decides if and when it lands,
+				//identically on both clients. (The host stores its
+				//own copy at sequencing time, through the same
+				//storeRedirect path.)
+				if (role != Role.GUEST) return;
+				String ch = jsonStr(line, "char");
+				long serial = jsonLong(line, "serial", -1);
+				float at = jsonFloat(line, "at", -1);
+				Order o = decodeOrder(jsonStr(line, "order"));
+				if (ch == null || serial < 0 || at < 0 || o == null) return;
+				if (ch.equals("hero")) {
+					storeRedirect(true, serial, at, o);
+				} else if (ch.equals("ally")) {
+					storeRedirect(false, serial, at, o);
+				}
 				break;
 			}
 			case "queueInfo": {
 				//guest only: the host's pending-append tick totals,
-				//so the guest's readout can include appends that
+				//so the guest's readout can include pending slots that
 				//haven't merged yet, matching the host's own readout
 				if (role != Role.GUEST) return;
 				float hero = jsonFloat(line, "heroPending", -1);
@@ -466,18 +494,21 @@ public class CoopSession {
 				break;
 			}
 			case "queues": {
-				//guest only: the live queues as merged by the host at
-				//a freeze point. Buffered on receipt, and applied
-				//only at our own freeze point (or immediately if we
-				//are already frozen there), which is the same logical
-				//point the host broadcast from. Applying it mid-flow
-				//could skip a park the host's checkpoint expects.
+				//guest only: the live slots as merged by the host at
+				//a freeze point, one order per character at most
+				//(the arrays carry 0 or 1 elements). Buffered on
+				//receipt, and applied only at our own freeze point
+				//(or immediately if we are already frozen there),
+				//which is the same logical point the host broadcast
+				//from. Applying it mid-flow could skip a park the
+				//host's checkpoint expects.
 				if (role != Role.GUEST) return;
 				ArrayList<Order> heroOrders = parseOrders(line, "hero");
 				ArrayList<Order> allyOrders = parseOrders(line, "ally");
 				synchronized (queueLock) {
-					bufferedHeroQueue = heroOrders;
-					bufferedAllyQueue = allyOrders;
+					bufferedHero = heroOrders.isEmpty() ? null : heroOrders.get(0);
+					bufferedAlly = allyOrders.isEmpty() ? null : allyOrders.get(0);
+					bufferedQueuesPresent = true;
 				}
 				guestApplyBufferedAndMaybeRelease();
 				break;
@@ -571,12 +602,12 @@ public class CoopSession {
 	}
 
 	//***
-	// Queues
+	// Action slots
 	//***
 
-	//one queued order for a character. Whose character it belongs to
-	//is implied by which queue holds it, so it only needs its kind
-	//("CELL" or "WAIT") and, for CELL, the target cell.
+	//one slotted order for a character. Whose character it belongs
+	//to is implied by which slot holds it, so it only needs its
+	//kind ("CELL" or "WAIT") and, for CELL, the target cell.
 	private static class Order {
 		final String kind;
 		final int cell;
@@ -587,32 +618,70 @@ public class CoopSession {
 		}
 	}
 
+	//a click sequenced against a character's in-flight action: at
+	//the first actuation at or after atTime whose in-flight action
+	//still carries serial, the action is replaced by order. Stored
+	//identically on both clients (the host at sequencing time, the
+	//guest on receipt), and evaluated only in-sim, so both clients
+	//switch at the identical step.
+	private static class Redirect {
+		final long serial;
+		final float atTime;
+		final Order order;
+
+		Redirect(long serial, float atTime, Order order) {
+			this.serial = serial;
+			this.atTime = atTime;
+			this.order = order;
+		}
+	}
+
+	//how far past the in-flight character's current time a
+	//redirect takes effect, in time units: enough slack for the
+	//broadcast to reach the guest before the effective actuation,
+	//short enough to feel like the click landed mid-action
+	private static final float REDIRECT_DELAY = 1.5f;
+
 	private static final Object queueLock = new Object();
 
-	//the live queues, identical on both clients. They are consumed
-	//only at the characters' in-sim input points, zeroed only by
-	//in-sim interrupts, and replaced only by the host's freeze
-	//broadcasts (applied at freeze points), so both clients always
-	//feed from the same orders at the same logical points.
-	private static final ArrayList<Order> liveHeroQueue = new ArrayList<>();
-	private static final ArrayList<Order> liveAllyQueue = new ArrayList<>();
+	//the live slots, identical on both clients: the one action
+	//each character will feed next, or null. They are consumed only
+	//at the characters' in-sim input points, zeroed only by in-sim
+	//interrupts, and replaced only by the host's freeze broadcasts
+	//(applied at freeze points), so both clients always feed from
+	//the same action at the same logical points.
+	private static Order liveHero = null;
+	private static Order liveAlly = null;
 
-	//host only: appends that haven't merged yet. The host's own
-	//inputs land here directly; the guest's arrive as qadd messages.
-	//They merge into the live queues only while frozen.
-	private static final ArrayList<Order> pendingHeroQueue = new ArrayList<>();
-	private static final ArrayList<Order> pendingAllyQueue = new ArrayList<>();
-	//the host's tick totals for the pending buffers, recomputed on
+	//host only: the players' latest clicks that haven't merged
+	//yet, one per character (a new click replaces the slot). The
+	//host's own inputs land here directly; the guest's arrive as
+	//qadd messages. They merge into the live slots only while
+	//frozen.
+	private static Order pendingHero = null;
+	private static Order pendingAlly = null;
+	//the host's tick totals for the pending slots, recomputed on
 	//every mutation and carried to the guest by queueInfo
 	private static float hostHeroPendingTicks = 0;
 	private static float hostAllyPendingTicks = 0;
 
-	//guest only: pending tick totals from the host's queueInfo, and
-	//the latest queues broadcast, buffered until a freeze point
+	//guest only: pending tick totals from the host's queueInfo,
+	//and the latest queues broadcast, buffered until a freeze
+	//point (bufferedQueuesPresent distinguishes a buffered
+	//broadcast whose slots are both null from no broadcast at all)
 	private static float guestHeroPendingTicks = 0;
 	private static float guestAllyPendingTicks = 0;
-	private static ArrayList<Order> bufferedHeroQueue = null;
-	private static ArrayList<Order> bufferedAllyQueue = null;
+	private static Order bufferedHero = null;
+	private static Order bufferedAlly = null;
+	private static boolean bufferedQueuesPresent = false;
+
+	//per-character action serials, incremented in-sim at every
+	//feed (both clients feed identically, so these stay in sync),
+	//and the redirects stored against them, one per character
+	private static long heroActionSerial = 0;
+	private static long allyActionSerial = 0;
+	private static Redirect heroRedirect = null;
+	private static Redirect allyRedirect = null;
 
 	//true while the simulation is halted at a freeze point
 	private static boolean frozen = false;
@@ -635,16 +704,21 @@ public class CoopSession {
 
 	private static void resetQueueState() {
 		synchronized (queueLock) {
-			liveHeroQueue.clear();
-			liveAllyQueue.clear();
-			pendingHeroQueue.clear();
-			pendingAllyQueue.clear();
+			liveHero = null;
+			liveAlly = null;
+			pendingHero = null;
+			pendingAlly = null;
 			hostHeroPendingTicks = 0;
 			hostAllyPendingTicks = 0;
 			guestHeroPendingTicks = 0;
 			guestAllyPendingTicks = 0;
-			bufferedHeroQueue = null;
-			bufferedAllyQueue = null;
+			bufferedHero = null;
+			bufferedAlly = null;
+			bufferedQueuesPresent = false;
+			heroActionSerial = 0;
+			allyActionSerial = 0;
+			heroRedirect = null;
+			allyRedirect = null;
 			frozen = false;
 			checkpointCounter = 0;
 			hashPendingCheck = -1;
@@ -663,9 +737,10 @@ public class CoopSession {
 	//***
 
 	//total queued time for the local player's character, in ticks:
-	//in-flight action remainder + live queue + pending appends.
-	//Exact float time (a hasted step is a third of a tick, and so
-	//on); the UI formats it to two decimals.
+	//in-flight action remainder (or a stored redirect's cost,
+	//which is the player's actual intent) + live slot + pending
+	//slot. Exact float time (a hasted step is a third of a tick,
+	//and so on); the UI formats it to two decimals.
 	public static float localTicks() {
 		return totalTicks(role != Role.GUEST);
 	}
@@ -684,11 +759,18 @@ public class CoopSession {
 		return simTicks(heroSide) + pending;
 	}
 
-	//the local player's not-yet-merged appends, in ticks: what the
-	//clear (X) button can still take back
-	public static float localPendingTicks() {
+	//whether the clear (X) button has anything to take back for
+	//the local player's character: a pending slot, or a stored
+	//redirect that hasn't landed yet
+	public static boolean localCanClear() {
 		synchronized (queueLock) {
-			return role == Role.HOST ? hostHeroPendingTicks : guestAllyPendingTicks;
+			if (role == Role.HOST) {
+				return pendingHero != null || heroRedirect != null;
+			}
+			if (role == Role.GUEST) {
+				return guestAllyPendingTicks > 0 || allyRedirect != null;
+			}
+			return false;
 		}
 	}
 
@@ -699,44 +781,134 @@ public class CoopSession {
 	}
 
 	//***
-	// Building queues: appends go to the host's pending buffer
+	// Building actions: every input is sequenced by the host
 	//***
 
 	//input from the local player, for their own character (the hero
 	//on the host, player 2's character on the guest). Never applied
-	//directly and never touches a live queue: it becomes a pending
-	//append on the host, which merges at the next freeze point (or
-	//right away, if the game is already frozen).
+	//directly and never touches a live slot: the host sequences it
+	//(see hostSequenceInput), on receipt for the guest's inputs.
 	public static void submitLocalInput(String kind, int cell) {
 		if (!active) return;
 		if (role == Role.HOST) {
-			synchronized (queueLock) {
-				pendingHeroQueue.add(new Order(kind, cell));
-				recomputePendingTicksLocked();
-			}
-			broadcastQueueInfo();
-			hostMergeAndMaybeRelease();
+			hostSequenceInput(true, new Order(kind, cell));
 		} else if (role == Role.GUEST) {
-			//the guest holds no queues of its own: the host appends
-			//on receipt and its queueInfo corrects the guest's
-			//display
+			//the guest holds no slots of its own: the host
+			//sequences on receipt and its queueInfo corrects the
+			//guest's display
 			netSend("{\"type\":\"qadd\",\"order\":\""
 					+ encodeOrder(new Order(kind, cell)) + "\"}");
 		}
 	}
 
+	//host only: sequence one click for one character, the single
+	//path both players' inputs take. If the character has an
+	//action in flight, the click is a redirect against that
+	//action: stored here and broadcast, to be applied in-sim at
+	//the first actuation at or after the character's current time
+	//plus REDIRECT_DELAY. Otherwise the click replaces the
+	//character's pending slot (and drops any stale redirect left
+	//over from an earlier action), merging right away if the game
+	//is frozen.
+	//
+	//Runs on the input and net reader threads: the in-flight check
+	//reads the character's action fields off-thread, as the tick
+	//accounting already does. There is a narrow race if the
+	//in-flight action ends between this read and the sim's next
+	//feed; the serial check at apply time then drops the redirect
+	//identically on both clients, and the freeze checkpoint is
+	//the net for anything else.
+	private static void hostSequenceInput(boolean heroSide, Order o) {
+		if (!active || role != Role.HOST) return;
+		Char ch = heroSide ? Dungeon.hero : PlayerAlly.findAlly();
+		boolean inFlight = false;
+		if (ch != null && ch.isAlive()) {
+			inFlight = heroSide
+					? ((Hero) ch).curAction != null
+					: ((PlayerAlly) ch).hasOrders();
+		}
+		if (inFlight) {
+			long serial;
+			synchronized (queueLock) {
+				serial = heroSide ? heroActionSerial : allyActionSerial;
+			}
+			float at = charTime(ch) + REDIRECT_DELAY;
+			storeRedirect(heroSide, serial, at, o);
+			netSend("{\"type\":\"redirect\",\"char\":\""
+					+ (heroSide ? "hero" : "ally")
+					+ "\",\"serial\":" + serial
+					+ ",\"at\":" + Float.toString(at)
+					+ ",\"order\":\"" + encodeOrder(o) + "\"}");
+			//the redirect changes where the pending slot's chain
+			//starts, so refresh the pending totals too
+			synchronized (queueLock) {
+				recomputePendingTicksLocked();
+			}
+			broadcastQueueInfo();
+		} else {
+			synchronized (queueLock) {
+				if (heroSide) {
+					pendingHero = o;
+					heroRedirect = null;
+				} else {
+					pendingAlly = o;
+					allyRedirect = null;
+				}
+				recomputePendingTicksLocked();
+			}
+			broadcastQueueInfo();
+			//if the game is frozen, this click may be the one
+			//that unfreezes it: merge and broadcast right away
+			hostMergeAndMaybeRelease();
+		}
+	}
+
+	//stores a redirect for a character, replacing any already
+	//stored (a second click mid-action is the player's newer
+	//intent). Called by the host at sequencing time and by the
+	//guest on receipt of the broadcast: the same code path, so
+	//both clients hold the same redirect.
+	private static void storeRedirect(boolean heroSide, long serial, float at, Order o) {
+		synchronized (queueLock) {
+			Redirect r = new Redirect(serial, at, o);
+			if (heroSide) {
+				heroRedirect = r;
+			} else {
+				allyRedirect = r;
+			}
+		}
+	}
+
+	//a character's own clock, read off-thread: Actor.now() is the
+	//time of whoever is acting right now and cooldown() is how
+	//far this character's own time sits ahead of it, so the sum
+	//is the character's scheduled time, the same value its
+	//actuations compare Actor.now() against. (Actor's time field
+	//itself is private; this is the clean public read of it.)
+	private static float charTime(Char ch) {
+		return Actor.now() + ch.cooldown();
+	}
+
 	//the clear (X) button: takes back the local player's pending
-	//appends. Live queues belong to the running simulation and are
-	//never cleared from outside it.
+	//slot and any stored redirect for their character. Live slots
+	//and in-flight actions belong to the running simulation and
+	//are never cleared from outside it.
 	public static void clearLocalQueue() {
 		if (!active) return;
 		if (role == Role.HOST) {
 			synchronized (queueLock) {
-				pendingHeroQueue.clear();
+				pendingHero = null;
+				heroRedirect = null;
 				recomputePendingTicksLocked();
 			}
 			broadcastQueueInfo();
 		} else if (role == Role.GUEST) {
+			//drop our stored copy now, so our own readout follows
+			//the click; the host drops its copy (and the pending
+			//slot) on receipt of the qclear
+			synchronized (queueLock) {
+				allyRedirect = null;
+			}
 			netSend("{\"type\":\"qclear\"}");
 		}
 	}
@@ -758,25 +930,43 @@ public class CoopSession {
 	// Feeding: the characters' in-sim input points
 	//***
 
-	private static Order pollLive(boolean heroSide) {
+	//takes a character's live slot: the slotted action, and the
+	//slot is empty afterwards
+	private static Order takeLive(boolean heroSide) {
 		synchronized (queueLock) {
-			ArrayList<Order> q = heroSide ? liveHeroQueue : liveAllyQueue;
-			return q.isEmpty() ? null : q.remove(0);
+			Order o = heroSide ? liveHero : liveAlly;
+			if (heroSide) {
+				liveHero = null;
+			} else {
+				liveAlly = null;
+			}
+			return o;
 		}
 	}
 
 	//called on the actor thread from Hero.act()'s input point:
-	//consume the hero's next queued order, if any. A cell order is
+	//consume the hero's slotted action, if any. A cell order is
 	//set up exactly as a tap would set it up (Hero.handle), and the
 	//caller executes one step of it in the same act() call; a wait
 	//order spends its time here via Hero.rest, exactly like the
-	//wait button. Returns false when the queue is empty (the caller
-	//then parks, freezing time). O(1): a queue poll and one vanilla
+	//wait button. Returns false when the slot is empty (the caller
+	//then parks, freezing time). O(1): a slot take and one vanilla
 	//input call, no I/O, no sleeps.
+	//
+	//Every feed also mints the action's serial: redirects are
+	//sequenced against the in-flight action's serial, and a
+	//redirect left over from an earlier action is dropped here,
+	//at the identical in-sim point on both clients.
 	public static boolean feedHero(Hero hero) {
 		if (!active || hero == null) return false;
-		Order o = pollLive(true);
+		Order o = takeLive(true);
 		if (o == null) return false;
+		synchronized (queueLock) {
+			heroActionSerial++;
+			if (heroRedirect != null && heroRedirect.serial < heroActionSerial) {
+				heroRedirect = null;
+			}
+		}
 		if ("WAIT".equals(o.kind)) {
 			hero.rest(false);
 			return true;
@@ -786,14 +976,20 @@ public class CoopSession {
 	}
 
 	//called on the actor thread from PlayerAlly.act()'s input point:
-	//consume player 2's next queued order into the ally's order
+	//consume player 2's slotted action into the ally's order
 	//fields, exactly as a tap would (handleCell/queueWait); the
-	//caller then executes one step of it. False when the queue is
-	//empty. Same O(1) contract as feedHero.
+	//caller then executes one step of it. False when the slot is
+	//empty. Same O(1) contract and serial minting as feedHero.
 	public static boolean feedAlly(PlayerAlly ally) {
 		if (!active || ally == null) return false;
-		Order o = pollLive(false);
+		Order o = takeLive(false);
 		if (o == null) return false;
+		synchronized (queueLock) {
+			allyActionSerial++;
+			if (allyRedirect != null && allyRedirect.serial < allyActionSerial) {
+				allyRedirect = null;
+			}
+		}
 		if ("WAIT".equals(o.kind)) {
 			ally.queueWait();
 			return true;
@@ -802,17 +998,78 @@ public class CoopSession {
 	}
 
 	//***
+	// Redirects: replacing an in-flight action, in-sim
+	//***
+
+	//called on the actor thread from Hero.act() whenever an action
+	//is in flight, before it steps: if a redirect is stored for
+	//the in-flight action's serial and its time has come, replace
+	//the action with the redirect's order. A cell order goes
+	//through Hero.handle, which overwrites the current action
+	//exactly as a mid-action click does in local play; a wait
+	//order cancels the action via Hero.interrupt (the game's own
+	//cancel path) and spends the wait via Hero.rest, exactly like
+	//a fed wait. A redirect whose serial no longer matches is
+	//stale (its action already ended) and is dropped. O(1), no
+	//I/O: a lock, two comparisons, at most one vanilla input call.
+	public static void applyRedirectHero(Hero hero) {
+		if (!active || hero == null) return;
+		Redirect r;
+		synchronized (queueLock) {
+			r = heroRedirect;
+			if (r == null) return;
+			if (r.serial != heroActionSerial) {
+				heroRedirect = null;
+				return;
+			}
+			if (Actor.now() < r.atTime) return;
+			heroRedirect = null;
+		}
+		if ("WAIT".equals(r.order.kind)) {
+			hero.interrupt();
+			hero.rest(false);
+		} else {
+			hero.handle(r.order.cell);
+		}
+	}
+
+	//called on the actor thread from PlayerAlly.act() whenever an
+	//order is in flight, before it steps: the ally's counterpart
+	//of applyRedirectHero. handleCell/queueWait overwrite the
+	//ally's order fields, which is how local play already
+	//replaces an in-progress order mid-order.
+	public static void applyRedirectAlly(PlayerAlly ally) {
+		if (!active || ally == null) return;
+		Redirect r;
+		synchronized (queueLock) {
+			r = allyRedirect;
+			if (r == null) return;
+			if (r.serial != allyActionSerial) {
+				allyRedirect = null;
+				return;
+			}
+			if (Actor.now() < r.atTime) return;
+			allyRedirect = null;
+		}
+		if ("WAIT".equals(r.order.kind)) {
+			ally.queueWait();
+		} else {
+			ally.handleCell(r.order.cell);
+		}
+	}
+
+	//***
 	// Freezes and checkpoints
 	//***
 
 	//called on the actor thread when a session character parks for
-	//input with an empty queue: the simulation is now frozen at an
+	//input with an empty slot: the simulation is now frozen at an
 	//identical logical state on both clients. The first park of a
 	//freeze episode runs the checkpoint; then the host merges its
-	//pending appends and broadcasts the live queues, and the guest
-	//applies any buffered broadcast. Either way, if both queues end
-	//up non-empty the freeze is over and the parked character is
-	//released.
+	//pending slots and broadcasts the live slots, and the guest
+	//applies any buffered broadcast. Either way, the freeze ends
+	//when the release rule (see computeReleaseLocked) says both
+	//characters have work again.
 	public static void onCharacterParked() {
 		if (!active) return;
 		boolean firstPark;
@@ -830,25 +1087,31 @@ public class CoopSession {
 		}
 	}
 
-	//host only, and only while frozen: fold the pending appends into
-	//the live queues, broadcast the result, and if both queues are
-	//non-empty end the freeze by releasing the parked character.
-	//Called at the host's own park and whenever an append arrives
-	//while frozen.
+	//host only, and only while frozen: fold the pending slots into
+	//the live slots as replacements (a pending slot replaces the
+	//live one; no pending slot leaves the live one as it was, so a
+	//character can keep an un-fed action across a freeze),
+	//broadcast the result, and end the freeze if the release rule
+	//passes. Called at the host's own park and whenever an input
+	//is sequenced while frozen.
 	private static void hostMergeAndMaybeRelease() {
 		String msg;
 		boolean release;
 		synchronized (queueLock) {
 			if (!active || role != Role.HOST || !frozen) return;
-			liveHeroQueue.addAll(pendingHeroQueue);
-			liveAllyQueue.addAll(pendingAllyQueue);
-			pendingHeroQueue.clear();
-			pendingAllyQueue.clear();
+			if (pendingHero != null) {
+				liveHero = pendingHero;
+				pendingHero = null;
+			}
+			if (pendingAlly != null) {
+				liveAlly = pendingAlly;
+				pendingAlly = null;
+			}
 			hostHeroPendingTicks = 0;
 			hostAllyPendingTicks = 0;
-			msg = "{\"type\":\"queues\",\"hero\":" + encodeOrders(liveHeroQueue)
-					+ ",\"ally\":" + encodeOrders(liveAllyQueue) + "}";
-			release = !liveHeroQueue.isEmpty() && !liveAllyQueue.isEmpty();
+			msg = "{\"type\":\"queues\",\"hero\":" + encodeSlot(liveHero)
+					+ ",\"ally\":" + encodeSlot(liveAlly) + "}";
+			release = computeReleaseLocked();
 			if (release) frozen = false;
 		}
 		netSend(msg);
@@ -856,25 +1119,56 @@ public class CoopSession {
 		if (release) releaseParked();
 	}
 
-	//guest only: apply the buffered queues broadcast, if we are at a
-	//freeze point. If both queues end up non-empty, end the freeze
-	//by releasing the parked character.
+	//guest only: apply the buffered queues broadcast, if we are at
+	//a freeze point. End the freeze if the release rule passes.
 	private static void guestApplyBufferedAndMaybeRelease() {
 		boolean release;
 		synchronized (queueLock) {
 			if (!active || role != Role.GUEST || !frozen) return;
-			if (bufferedHeroQueue != null) {
-				liveHeroQueue.clear();
-				liveHeroQueue.addAll(bufferedHeroQueue);
-				liveAllyQueue.clear();
-				liveAllyQueue.addAll(bufferedAllyQueue);
-				bufferedHeroQueue = null;
-				bufferedAllyQueue = null;
+			if (bufferedQueuesPresent) {
+				liveHero = bufferedHero;
+				liveAlly = bufferedAlly;
+				bufferedHero = null;
+				bufferedAlly = null;
+				bufferedQueuesPresent = false;
 			}
-			release = !liveHeroQueue.isEmpty() && !liveAllyQueue.isEmpty();
+			release = computeReleaseLocked();
 			if (release) frozen = false;
 		}
 		if (release) releaseParked();
+	}
+
+	//the release rule, shared by the host's merge and the guest's
+	//apply (both evaluate it at the same logical freeze point,
+	//from identical state): a parked character may only be
+	//released when it has a live action waiting and the other
+	//character has work, where work means a live action or an
+	//action already in flight (a character can be busy with a fed
+	//action, its slot empty, while the other parks). When both
+	//characters are parked this reduces to: both must have live
+	//actions. A character that is dead or gone counts as having
+	//work: there is nothing to wait for on its behalf. Caller
+	//must hold queueLock. The in-flight and parked reads are
+	//plain sim field reads (Hero.curAction/ready, the ally's
+	//order fields), the same ones the tick accounting makes.
+	private static boolean computeReleaseLocked() {
+		Hero hero = Dungeon.hero;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		boolean heroParked = hero != null && hero.ready;
+		boolean allyParked = ally != null && ally.isAwaitingInput();
+		boolean heroWork = liveHero != null
+				|| hero == null || !hero.isAlive() || hero.curAction != null;
+		boolean allyWork = liveAlly != null
+				|| ally == null || !ally.isAlive() || ally.hasOrders();
+		if (heroParked && liveHero == null) return false;
+		if (allyParked && liveAlly == null) return false;
+		return heroWork && allyWork;
+	}
+
+	//a live slot on the wire: the queues arrays kept their shape,
+	//with 0 elements for an empty slot and 1 for a slotted action
+	private static String encodeSlot(Order o) {
+		return o == null ? "[]" : "[\"" + encodeOrder(o) + "\"]";
 	}
 
 	//releases whichever character is parked: next() is a no-op for
@@ -983,33 +1277,38 @@ public class CoopSession {
 	//PlayerAlly.act's new-enemy branch) when an interrupt cancels
 	//either character's action: damage, an attack attempt, a newly
 	//seen enemy. Both clients' simulations fire this at the same
-	//logical point, so both zero their queues identically with no
-	//network message involved: the live queues here, and on the host
-	//the pending buffer too (the guest's pending is just qadds in
-	//flight; one landing after the host's zero is a new append in a
-	//changed world, and the freeze checkpoint will catch anything
-	//it corrupts). The interrupted character's own action is
-	//already cancelled by the game's mechanics; the other character
-	//finishes its current action, then parks at its empty queue.
+	//logical point, so both zero their slots identically with no
+	//network message involved: the live slots and stored redirects
+	//here, and on the host the pending slots too (the guest's
+	//pending is just qadds in flight; one landing after the host's
+	//zero is a new click in a changed world, and the freeze
+	//checkpoint will catch anything it corrupts). The interrupted
+	//character's own action is already cancelled by the game's
+	//mechanics; the other character finishes its current action,
+	//then parks at its empty slot.
 	//Runs on the actor thread: keep it brief and synchronized.
 	public static void noteInterrupt() {
 		if (!active) return;
 		boolean cleared;
 		synchronized (queueLock) {
-			cleared = !liveHeroQueue.isEmpty() || !liveAllyQueue.isEmpty();
-			liveHeroQueue.clear();
-			liveAllyQueue.clear();
+			cleared = liveHero != null || liveAlly != null
+					|| heroRedirect != null || allyRedirect != null;
+			liveHero = null;
+			liveAlly = null;
+			heroRedirect = null;
+			allyRedirect = null;
 			if (role == Role.HOST) {
-				cleared = cleared || !pendingHeroQueue.isEmpty() || !pendingAllyQueue.isEmpty();
-				pendingHeroQueue.clear();
-				pendingAllyQueue.clear();
+				cleared = cleared || pendingHero != null || pendingAlly != null;
+				pendingHero = null;
+				pendingAlly = null;
 				hostHeroPendingTicks = 0;
 				hostAllyPendingTicks = 0;
 			} else {
 				//a queues broadcast sent before the interrupt must
 				//not resurrect what was just zeroed when applied
-				bufferedHeroQueue = null;
-				bufferedAllyQueue = null;
+				bufferedHero = null;
+				bufferedAlly = null;
+				bufferedQueuesPresent = false;
 			}
 		}
 		if (cleared) {
@@ -1022,24 +1321,34 @@ public class CoopSession {
 	// Tick accounting, for the queue readout
 	//***
 
-	//in-flight action remainder + live queue cost for one character,
+	//in-flight action remainder + live slot cost for one character,
 	//computed from the current simulation state. Both clients hold
 	//identical state and run this same code, so both readouts agree,
-	//up to the in-flight estimates noted inline.
+	//up to the in-flight estimates noted inline. If a redirect is
+	//stored against the in-flight action, its order is priced
+	//instead of the in-flight remainder: it is the player's actual
+	//intent, and both clients know it (the host from sequencing,
+	//the guest from the broadcast, one hop later).
 	private static float simTicks(boolean heroSide) {
 		if (Dungeon.level == null) return 0;
-		ArrayList<Order> queue;
+		Order live;
+		Redirect redirect;
+		long serial;
 		synchronized (queueLock) {
-			queue = new ArrayList<>(heroSide ? liveHeroQueue : liveAllyQueue);
+			live = heroSide ? liveHero : liveAlly;
+			redirect = heroSide ? heroRedirect : allyRedirect;
+			serial = heroSide ? heroActionSerial : allyActionSerial;
 		}
 		Char ch;
 		int from;
 		float total = 0;
+		boolean inFlight;
 		if (heroSide) {
 			Hero hero = Dungeon.hero;
 			if (hero == null || !hero.isAlive()) return 0;
 			ch = hero;
 			from = hero.pos;
+			inFlight = hero.curAction != null;
 			if (hero.curAction instanceof HeroAction.Move) {
 				int dst = ((HeroAction.Move) hero.curAction).dst;
 				total += cellCost(hero, from, dst);
@@ -1062,6 +1371,7 @@ public class CoopSession {
 			if (ally == null || !ally.isAlive()) return 0;
 			ch = ally;
 			from = ally.pos;
+			inFlight = ally.hasOrders();
 			if (ally.waitIsQueued()) {
 				total += Actor.TICK;
 			} else {
@@ -1072,12 +1382,24 @@ public class CoopSession {
 				}
 			}
 		}
-		for (Order o : queue) {
-			if ("WAIT".equals(o.kind)) {
+		if (redirect != null && inFlight && redirect.serial == serial) {
+			//the in-flight action is about to be replaced: price
+			//the redirect's order from where the character stands
+			//now, not the remainder it is abandoning
+			total = 0;
+			from = ch.pos;
+			if ("WAIT".equals(redirect.order.kind)) {
 				total += Actor.TICK;
 			} else {
-				total += cellCost(ch, from, o.cell);
-				from = o.cell;
+				total += cellCost(ch, from, redirect.order.cell);
+				from = redirect.order.cell;
+			}
+		}
+		if (live != null) {
+			if ("WAIT".equals(live.kind)) {
+				total += Actor.TICK;
+			} else {
+				total += cellCost(ch, from, live.cell);
 			}
 		}
 		return total;
@@ -1085,8 +1407,9 @@ public class CoopSession {
 
 	//host only: recompute both pending tick totals. Caller must hold
 	//queueLock. The totals chain from wherever each character's
-	//committed actions end, so an append's cost is priced against
-	//the position the character will actually start it from.
+	//committed actions end, so a pending slot's cost is priced
+	//against the position the character will actually start it
+	//from.
 	private static void recomputePendingTicksLocked() {
 		if (role != Role.HOST) return;
 		hostHeroPendingTicks = pendingTicks(true);
@@ -1094,32 +1417,31 @@ public class CoopSession {
 	}
 
 	private static float pendingTicks(boolean heroSide) {
-		ArrayList<Order> pending;
+		Order pending;
 		synchronized (queueLock) {
-			pending = new ArrayList<>(heroSide ? pendingHeroQueue : pendingAllyQueue);
+			pending = heroSide ? pendingHero : pendingAlly;
 		}
-		if (pending.isEmpty() || Dungeon.level == null) return 0;
+		if (pending == null || Dungeon.level == null) return 0;
 		Char ch = heroSide ? Dungeon.hero : PlayerAlly.findAlly();
 		if (ch == null || !ch.isAlive()) return 0;
 		int from = chainEndCell(heroSide, ch);
-		float total = 0;
-		for (Order o : pending) {
-			if ("WAIT".equals(o.kind)) {
-				total += Actor.TICK;
-			} else {
-				total += cellCost(ch, from, o.cell);
-				from = o.cell;
-			}
+		if ("WAIT".equals(pending.kind)) {
+			return Actor.TICK;
 		}
-		return total;
+		return cellCost(ch, from, pending.cell);
 	}
 
 	//where a character's already-committed chain ends: its
-	//in-flight destination, then each live order's destination
+	//in-flight destination (or a current redirect's destination,
+	//which is set to replace the in-flight action), then the live
+	//slot's destination. Mirrors simTicks' chaining, without the
+	//costs.
 	private static int chainEndCell(boolean heroSide, Char ch) {
 		int from = ch.pos;
+		boolean inFlight;
 		if (heroSide) {
 			Hero hero = (Hero) ch;
+			inFlight = hero.curAction != null;
 			if (hero.curAction instanceof HeroAction.Move) {
 				from = ((HeroAction.Move) hero.curAction).dst;
 			} else if (hero.curAction instanceof HeroAction.Attack) {
@@ -1127,13 +1449,23 @@ public class CoopSession {
 				if (target != null) from = target.pos;
 			}
 		} else {
-			int target = ((PlayerAlly) ch).inFlightTargetCell();
+			PlayerAlly ally = (PlayerAlly) ch;
+			inFlight = ally.hasOrders();
+			int target = ally.inFlightTargetCell();
 			if (target >= 0) from = target;
 		}
+		Order live;
 		synchronized (queueLock) {
-			for (Order o : (heroSide ? liveHeroQueue : liveAllyQueue)) {
-				if (!"WAIT".equals(o.kind)) from = o.cell;
+			Redirect redirect = heroSide ? heroRedirect : allyRedirect;
+			long serial = heroSide ? heroActionSerial : allyActionSerial;
+			if (redirect != null && inFlight && redirect.serial == serial
+					&& !"WAIT".equals(redirect.order.kind)) {
+				from = redirect.order.cell;
 			}
+			live = heroSide ? liveHero : liveAlly;
+		}
+		if (live != null && !"WAIT".equals(live.kind)) {
+			from = live.cell;
 		}
 		return from;
 	}
@@ -1397,15 +1729,6 @@ public class CoopSession {
 			return "W";
 		}
 		return "C:" + o.cell;
-	}
-
-	private static String encodeOrders(ArrayList<Order> orders) {
-		StringBuilder sb = new StringBuilder("[");
-		for (int i = 0; i < orders.size(); i++) {
-			if (i > 0) sb.append(',');
-			sb.append('"').append(encodeOrder(orders.get(i))).append('"');
-		}
-		return sb.append(']').toString();
 	}
 
 	//reads the order array stored under a key. Tolerant like the rest

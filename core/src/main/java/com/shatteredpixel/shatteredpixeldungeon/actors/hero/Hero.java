@@ -932,16 +932,33 @@ public class Hero extends Char {
 
 		} else {
 
-			actResult = actCurrentAction();
+			//multiplayer fork (phase 3): in a session, a redirect
+			//whose time has come replaces the in-flight action
+			//before it steps, exactly like a fresh click landing
+			//mid-action in local play. A wait redirect cancels the
+			//action and spends its time inside the apply, leaving
+			//curAction null.
+			if (CoopSession.active) {
+				CoopSession.applyRedirectHero( this );
+			}
 
-			//multiplayer fork (phase 3): in a session, an action that
-			//just completed has readied the hero, which normally
-			//parks the actor thread until input arrives. The queue
-			//is the input now: release the park so the thread loops
-			//and the next input point can feed from the queue (or
-			//freeze there, if the queue is empty).
-			if (CoopSession.active && curAction == null) {
-				next();
+			if (curAction == null) {
+
+				actResult = false;
+
+			} else {
+
+				actResult = actCurrentAction();
+
+				//multiplayer fork (phase 3): in a session, an action that
+				//just completed has readied the hero, which normally
+				//parks the actor thread until input arrives. The queue
+				//is the input now: release the park so the thread loops
+				//and the next input point can feed from the queue (or
+				//freeze there, if the queue is empty).
+				if (CoopSession.active && curAction == null) {
+					next();
+				}
 			}
 		}
 

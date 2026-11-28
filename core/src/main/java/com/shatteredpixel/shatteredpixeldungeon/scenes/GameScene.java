@@ -1003,7 +1003,7 @@ public class GameScene extends PixelScene {
 			coopStatusButton.text(label);
 		}
 		coopStatusButton.enable(false);
-		coopClearButton.enable(CoopSession.localPendingTicks() > 0);
+		coopClearButton.enable(CoopSession.localCanClear());
 	}
 
 	@Override

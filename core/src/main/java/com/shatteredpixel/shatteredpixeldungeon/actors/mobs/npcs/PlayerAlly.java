@@ -360,6 +360,16 @@ public class PlayerAlly extends DirectableAlly {
 			return true;
 		}
 
+		//multiplayer fork (phase 3): in a session, a redirect whose
+		//time has come replaces the in-flight order before it
+		//steps, exactly like a fresh order landing mid-order in
+		//local play. (An interrupt in the checks above has already
+		//dropped any stored redirect, so it wins over a redirect
+		//in the same actuation.)
+		if (CoopSession.active && hasOrders()) {
+			CoopSession.applyRedirectAlly(this);
+		}
+
 		//multiplayer fork (phase 3): in an online session this
 		//character is fed by player 2's queue at the same point local
 		//play parks it for input, so the order sections run in a
