@@ -40,6 +40,7 @@ import com.shatteredpixel.shatteredpixeldungeon.items.scrolls.Scroll;
 import com.shatteredpixel.shatteredpixeldungeon.journal.Notes;
 import com.shatteredpixel.shatteredpixeldungeon.levels.Level;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
+import com.shatteredpixel.shatteredpixeldungeon.scenes.InterlevelScene;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.TitleScene;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.PlayerAllySprite;
 import com.shatteredpixel.shatteredpixeldungeon.ui.QuickSlotButton;
@@ -51,6 +52,7 @@ import com.watabou.utils.Callback;
 import com.watabou.utils.PathFinder;
 import com.watabou.utils.Reflection;
 import com.watabou.utils.Signal;
+import com.watabou.utils.SparseArray;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -61,6 +63,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.function.Consumer;
 
@@ -1740,6 +1743,12 @@ public class CoopSession {
 		Ring.restore(bundle);
 		Notes.restoreFromBundle(bundle);
 		Statistics.restoreFromBundle(bundle);
+		//also null until Dungeon.init/loadGame on a normal run,
+		//and GameScene.create reads droppedItems on entry. The
+		//guest wants both empty: the host's level bundle already
+		//holds the floor's final state
+		Dungeon.droppedItems = new SparseArray<>();
+		Dungeon.chapters = new HashSet<>();
 		Dungeon.hero = (Hero) bundle.get("hero");
 		Dungeon.level = (Level) bundle.get("level");
 		if (Dungeon.hero == null || Dungeon.level == null) return;
@@ -1758,6 +1767,11 @@ public class CoopSession {
 		}
 		//fog and camera are set up by the GameScene hook, which
 		//controls player 2's character on the guest
+		//GameScene.create switches on InterlevelScene.mode, which
+		//only the interlevel transition ever sets; entering
+		//directly (as a snapshot load does) must leave it at NONE
+		//for a plain entry with no fall/rise effects
+		InterlevelScene.mode = InterlevelScene.Mode.NONE;
 		Game.switchScene(GameScene.class);
 	}
 
