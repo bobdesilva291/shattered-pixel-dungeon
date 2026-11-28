@@ -315,12 +315,7 @@ public abstract class Actor implements Bundlable {
 					try {
 						synchronized (((Char)acting).sprite) {
 							if (((Char)acting).sprite.isMoving) {
-								System.out.println("COOPDIAG spritewait "
-										+ acting.getClass().getSimpleName()
-										+ " pos=" + ((Char) acting).pos);
 								((Char) acting).sprite.wait();
-								System.out.println("COOPDIAG spritewait-done "
-										+ acting.getClass().getSimpleName());
 							}
 						}
 					} catch (InterruptedException e) {

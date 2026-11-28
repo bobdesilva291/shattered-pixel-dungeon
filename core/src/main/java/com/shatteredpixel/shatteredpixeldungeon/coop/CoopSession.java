@@ -680,6 +680,22 @@ public class CoopSession {
 	//and the redirects stored against them, one per character
 	private static long heroActionSerial = 0;
 	private static long allyActionSerial = 0;
+
+	//per-character "has an action in flight" flags, mutated ONLY
+	//in-sim at the characters' input points: a feed attempt means
+	//the previous action has completed (busy = false), a
+	//successful feed starts a new one (busy = true). The release
+	//rule reads these instead of the characters' transient action
+	//fields: those fields are sampled from input/net threads at
+	//wall-clock moments that differ per client, and a character
+	//whose action finished while the thread was blocked on its
+	//partner's park reads as neither busy nor parked, which
+	//deadlocked the release in coop13. The flags flip only when
+	//the character's input point actually runs, which is exactly
+	//the condition the release decision needs, and they hold
+	//identical values on both clients at every logical point.
+	private static boolean heroBusy = false;
+	private static boolean allyBusy = false;
 	private static Redirect heroRedirect = null;
 	private static Redirect allyRedirect = null;
 
@@ -717,6 +733,8 @@ public class CoopSession {
 			bufferedQueuesPresent = false;
 			heroActionSerial = 0;
 			allyActionSerial = 0;
+			heroBusy = false;
+			allyBusy = false;
 			heroRedirect = null;
 			allyRedirect = null;
 			frozen = false;
@@ -959,9 +977,16 @@ public class CoopSession {
 	//at the identical in-sim point on both clients.
 	public static boolean feedHero(Hero hero) {
 		if (!active || hero == null) return false;
+		//reaching this input point means the previous action (if
+		//any) has completed; a successful feed below starts the
+		//next one. These flips are the release rule's busy signal.
+		synchronized (queueLock) {
+			heroBusy = false;
+		}
 		Order o = takeLive(true);
 		if (o == null) return false;
 		synchronized (queueLock) {
+			heroBusy = true;
 			heroActionSerial++;
 			if (heroRedirect != null && heroRedirect.serial < heroActionSerial) {
 				heroRedirect = null;
@@ -969,11 +994,9 @@ public class CoopSession {
 		}
 		if ("WAIT".equals(o.kind)) {
 			hero.rest(false);
-			System.out.println("COOPDIAG feedHero WAIT");
 			return true;
 		}
-		System.out.println("COOPDIAG feedHero CELL " + o.cell
-				+ " handle=" + hero.handle(o.cell));
+		hero.handle(o.cell);
 		return true;
 	}
 
@@ -984,9 +1007,14 @@ public class CoopSession {
 	//empty. Same O(1) contract and serial minting as feedHero.
 	public static boolean feedAlly(PlayerAlly ally) {
 		if (!active || ally == null) return false;
+		//the hero's busy-signal pattern, at the ally's input point
+		synchronized (queueLock) {
+			allyBusy = false;
+		}
 		Order o = takeLive(false);
 		if (o == null) return false;
 		synchronized (queueLock) {
+			allyBusy = true;
 			allyActionSerial++;
 			if (allyRedirect != null && allyRedirect.serial < allyActionSerial) {
 				allyRedirect = null;
@@ -994,13 +1022,9 @@ public class CoopSession {
 		}
 		if ("WAIT".equals(o.kind)) {
 			ally.queueWait();
-			System.out.println("COOPDIAG feedAlly WAIT");
 			return true;
 		}
-		boolean handled = ally.handleCell(o.cell);
-		System.out.println("COOPDIAG feedAlly CELL " + o.cell
-				+ " handle=" + handled);
-		return handled;
+		return ally.handleCell(o.cell);
 	}
 
 	//***
@@ -1083,7 +1107,6 @@ public class CoopSession {
 			firstPark = !frozen;
 			frozen = true;
 		}
-		System.out.println("COOPDIAG park role=" + role + " first=" + firstPark);
 		if (firstPark) {
 			beginCheckpoint();
 		}
@@ -1120,8 +1143,6 @@ public class CoopSession {
 					+ ",\"ally\":" + encodeSlot(liveAlly) + "}";
 			release = computeReleaseLocked();
 			if (release) frozen = false;
-			System.out.println("COOPDIAG hostMerge liveH=" + (liveHero != null)
-					+ " liveA=" + (liveAlly != null) + " release=" + release);
 		}
 		netSend(msg);
 		broadcastQueueInfo();
@@ -1143,40 +1164,38 @@ public class CoopSession {
 			}
 			release = computeReleaseLocked();
 			if (release) frozen = false;
-			System.out.println("COOPDIAG guestApply liveH=" + (liveHero != null)
-					+ " liveA=" + (liveAlly != null) + " release=" + release);
 		}
 		if (release) releaseParked();
 	}
 
 	//the release rule, shared by the host's merge and the guest's
-	//apply (both evaluate it at the same logical freeze point,
-	//from identical state): a parked character may only be
-	//released when it has a live action waiting and the other
-	//character has work, where work means a live action or an
-	//action already in flight (a character can be busy with a fed
-	//action, its slot empty, while the other parks). When both
-	//characters are parked this reduces to: both must have live
-	//actions. A character that is dead or gone counts as having
-	//work: there is nothing to wait for on its behalf. Caller
-	//must hold queueLock. The in-flight and parked reads are
-	//plain sim field reads (Hero.curAction/ready, the ally's
-	//order fields), the same ones the tick accounting makes.
+	//apply: the freeze ends when both characters have work, where
+	//work means a live action waiting or an action in flight (a
+	//character can be busy with a fed action, its slot empty,
+	//while the other parks). A character that is dead or gone
+	//counts as having work: there is nothing to wait for on its
+	//behalf. Caller must hold queueLock.
+	//
+	//"In flight" is the busy flags, NOT the characters' live
+	//action fields. coop13 read Hero.curAction / the ally's order
+	//fields / the parked flags directly, from input and net
+	//threads, at wall-clock moments that differ per client: when
+	//a character's action finished while the actor thread was
+	//blocked on its partner's park, that character read as
+	//neither busy nor parked on one client and still busy on the
+	//other, the two clients decided the same freeze differently,
+	//and the refusing side deadlocked (its release required work
+	//from a character whose input point could not run until the
+	//release it was blocking). The busy flags flip only in-sim,
+	//at the characters' input points, so both clients hold the
+	//same values at every logical point and decide identically.
 	private static boolean computeReleaseLocked() {
 		Hero hero = Dungeon.hero;
 		PlayerAlly ally = PlayerAlly.findAlly();
-		boolean heroParked = hero != null && hero.ready;
-		boolean allyParked = ally != null && ally.isAwaitingInput();
-		boolean heroWork = liveHero != null
-				|| hero == null || !hero.isAlive() || hero.curAction != null;
-		boolean allyWork = liveAlly != null
-				|| ally == null || !ally.isAlive() || ally.hasOrders();
-		System.out.println("COOPDIAG releaseCheck heroParked=" + heroParked
-				+ " allyParked=" + allyParked + " liveH=" + (liveHero != null)
-				+ " liveA=" + (liveAlly != null) + " heroWork=" + heroWork
-				+ " allyWork=" + allyWork);
-		if (heroParked && liveHero == null) return false;
-		if (allyParked && liveAlly == null) return false;
+		boolean heroWork = liveHero != null || heroBusy
+				|| hero == null || !hero.isAlive();
+		boolean allyWork = liveAlly != null || allyBusy
+				|| ally == null || !ally.isAlive();
 		return heroWork && allyWork;
 	}
 
@@ -1191,7 +1210,6 @@ public class CoopSession {
 	//is the only exit from the park (the render thread's update
 	//loop then wakes the actor thread, as with ordinary input)
 	private static void releaseParked() {
-		System.out.println("COOPDIAG releaseParked");
 		if (Dungeon.hero != null) {
 			Dungeon.hero.next();
 		}
