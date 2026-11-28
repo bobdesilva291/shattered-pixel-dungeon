@@ -912,26 +912,34 @@ public class Hero extends Char {
 				next();
 			} else if (CoopSession.active) {
 				//multiplayer fork (phase 3): in an online session the
-				//hero is driven by player 1's queue on both clients,
-				//not by local control: take the next queued order if
-				//there is one, or park (which freezes time for
-				//everyone) and let the session run its freeze
-				//protocol. The phase 2 hold branch below must not
-				//fire here: control is never toggled in a session, so
-				//who is "controlled" locally says nothing about whose
-				//turn it is.
-				if (CoopSession.feedHero( this )) {
+				//hero is driven by the players' orders, not by local
+				//control. At this input point the session feeds its
+				//slotted order, or the hero holds while its partner
+				//still has work, or (only when the whole party is
+				//idle) it parks, the vanilla way. The phase 2 hold
+				//branch below must not fire here: control is never
+				//toggled in a session, so who is "controlled"
+				//locally says nothing about whose turn it is.
+				int input = CoopSession.heroInputPoint( this );
+				if (input == CoopSession.INPUT_FED) {
 					//the order set an action: execute one step of it
 					//now, exactly as if the input had arrived just
 					//before this call. (A wait order has already
-					//spent its time inside feedHero and leaves
+					//spent its time inside the feed and leaves
 					//curAction null, so it takes the normal tail.)
 					if (curAction != null) {
 						return actCurrentAction();
 					}
+				} else if (input == CoopSession.INPUT_HOLD) {
+					//the partner still has work: hold position and
+					//let time pass, the phase 2 hold's pattern.
+					//Parking here would sleep the actor thread on
+					//the hero with the partner's action stranded
+					//mid-flight.
+					busy();
+					spendAndNext( TICK );
 				} else {
 					ready();
-					CoopSession.onCharacterParked();
 				}
 			} else if (PlayerAlly.allyControlled()) {
 				//multiplayer fork (phase 2): while player 2's character is

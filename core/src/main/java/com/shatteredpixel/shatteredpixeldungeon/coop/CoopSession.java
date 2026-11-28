@@ -472,9 +472,8 @@ public class CoopSession {
 				//outside it.
 				if (role != Role.HOST) return;
 				synchronized (queueLock) {
-					pendingAlly = null;
-					if (frozen) liveAlly = null;
-					recomputePendingTicksLocked();
+					slotAlly = null;
+					recomputeSlotTicksLocked();
 				}
 				break;
 			}
@@ -580,51 +579,32 @@ public class CoopSession {
 
 	private static final Object queueLock = new Object();
 
-	//the live slots: the one action each character will feed next,
-	//or null. They are consumed only at the characters' in-sim
-	//input points, zeroed only by in-sim interrupts, and replaced
-	//only by the host's freeze merges, so they change at exactly
-	//the points the simulation itself reaches.
-	private static Order liveHero = null;
-	private static Order liveAlly = null;
-
-	//the players' latest inputs that haven't merged yet, one per
-	//character (a new input replaces the slot). The host's own
-	//inputs land here directly; the guest's arrive as intent
-	//messages. They merge into the live slots only while frozen.
-	private static Order pendingHero = null;
-	private static Order pendingAlly = null;
-	//the tick totals for the pending slots, recomputed on every
-	//mutation for the queue readout
-	private static float hostHeroPendingTicks = 0;
-	private static float hostAllyPendingTicks = 0;
-
-	//per-character "has an action in flight" flags, mutated ONLY
-	//in-sim at the characters' input points: a feed attempt means
-	//the previous action has completed (busy = false), a
-	//successful feed starts a new one (busy = true). Input routing
-	//reads these instead of the characters' transient action
-	//fields: those fields are sampled from input/net threads at
-	//wall-clock moments, while the flags flip exactly when the
-	//character's input point runs, which is the condition the
-	//routing and release decisions need.
-	private static boolean heroBusy = false;
-	private static boolean allyBusy = false;
-
-	//true while the simulation is halted at a freeze point
-	private static boolean frozen = false;
+	//one order slot per character (coop23, the engine-native
+	//queue core): the next order the character will take at its
+	//in-sim input point, or null. A new input for an idle
+	//character replaces its slot; an input for a character with
+	//an action in flight replaces that action directly instead
+	//(see hostRouteInput). There is deliberately no other queue
+	//state: no freeze flag, no busy flags, no merge step. Whether
+	//the world may stop is decided in-sim, at each input point,
+	//from the engine's own facts (the slots and the characters'
+	//in-flight actions), never from a shadow copy maintained at
+	//wall-clock moments. The coop12-22 freeze/release protocol
+	//kept such a copy, and every freeze it produced was the copy
+	//disagreeing with the engine.
+	private static Order slotHero = null;
+	private static Order slotAlly = null;
+	//the tick totals for the slots, recomputed on every mutation
+	//for the queue readout
+	private static float hostHeroSlotTicks = 0;
+	private static float hostAllySlotTicks = 0;
 
 	private static void resetQueueState() {
 		synchronized (queueLock) {
-			liveHero = null;
-			liveAlly = null;
-			pendingHero = null;
-			pendingAlly = null;
-			hostHeroPendingTicks = 0;
-			hostAllyPendingTicks = 0;
-			heroBusy = false;
-			allyBusy = false;
-			frozen = false;
+			slotHero = null;
+			slotAlly = null;
+			hostHeroSlotTicks = 0;
+			hostAllySlotTicks = 0;
 		}
 	}
 
@@ -633,10 +613,11 @@ public class CoopSession {
 	//***
 
 	//total queued time for the local player's character, in ticks:
-	//in-flight action remainder + live slot + pending slot. Exact
-	//float time (a hasted step is a third of a tick, and so on);
-	//the UI formats it to two decimals. On the guest there is no
-	//local accounting: the numbers arrive in the host's deltas.
+	//in-flight action remainder + the slotted order's planned
+	//cost. Exact float time (a hasted step is a third of a tick,
+	//and so on); the UI formats it to two decimals. On the guest
+	//there is no local accounting: the numbers arrive in the
+	//host's deltas.
 	public static float localTicks() {
 		if (role == Role.GUEST) return guestAllyTicks;
 		return totalTicks(true);
@@ -649,28 +630,22 @@ public class CoopSession {
 
 	//host only
 	private static float totalTicks(boolean heroSide) {
-		float pending;
+		float slot;
 		synchronized (queueLock) {
-			pending = heroSide ? hostHeroPendingTicks : hostAllyPendingTicks;
+			slot = heroSide ? hostHeroSlotTicks : hostAllySlotTicks;
 		}
-		return simTicks(heroSide) + pending;
+		return simTicks(heroSide) + slot;
 	}
 
 	//whether the clear (X) button has anything to take back for
-	//the local player's character: the host's pending slot, or, on
-	//the guest, an intent the host hasn't visibly acted on yet
+	//the local player's character: the host's slotted order, or,
+	//on the guest, an intent the host hasn't visibly acted on yet
 	public static boolean localCanClear() {
 		if (role == Role.GUEST) {
 			return guestIntentSent;
 		}
 		synchronized (queueLock) {
-			return pendingHero != null || (frozen && liveHero != null);
-		}
-	}
-
-	public static boolean isFrozen() {
-		synchronized (queueLock) {
-			return frozen;
+			return slotHero != null;
 		}
 	}
 
@@ -682,7 +657,7 @@ public class CoopSession {
 	//on the host, player 2's character on the guest). On the host
 	//it goes through the host routing below; on the guest it
 	//crosses the network as an intent and the host routes it on
-	//receipt. Neither path ever touches a live slot directly.
+	//receipt.
 	public static void submitLocalInput(String kind, int cell) {
 		if (!active) return;
 		if (role == Role.HOST) {
@@ -695,31 +670,31 @@ public class CoopSession {
 	}
 
 	//host only: route one input for one character, the single path
-	//both players' inputs take. If the character is busy (an
-	//action in flight, per the busy flags), the input replaces the
-	//in-flight action directly, the phase 2 local way: Hero.handle /
-	//PlayerAlly.handleCell overwrite the current action exactly
-	//as a mid-action click does in local play, and a wait cancels
-	//the hero's action via Hero.interrupt (the ally just queues
-	//its wait instead). The character's slots are cleared too: the
-	//replacement supersedes them. If the character is not busy,
-	//the input replaces its pending slot, merging right away if
-	//the game is frozen.
+	//both players' inputs take. If the character has an action in
+	//flight, the input replaces that action directly, the phase 2
+	//local way: Hero.handle / PlayerAlly.handleCell overwrite the
+	//current action exactly as a mid-action click does in local
+	//play, and a wait cancels the hero's action via Hero.interrupt
+	//(the ally just queues its wait instead). The character's slot
+	//is cleared too: the replacement supersedes it. If the
+	//character is idle, the input replaces its slot, to be taken
+	//at its next input point.
 	//
-	//Runs on the input and net reader threads. Hero.handle from
-	//the input thread and the ally's order-field writes from the
-	//net thread follow the same off-thread input pattern local
-	//play and phase 2 already used, and the busy flags are the
-	//only sim state consulted: they flip only in-sim, so the
-	//decision is stable.
+	//Runs on the input and net reader threads. The in-flight read
+	//(Hero.curAction / the ally's order fields) is a benign race:
+	//it only decides whether this input redirects now or lands at
+	//the character's next input point a moment later. No liveness
+	//decision reads it: parking and holding are decided in-sim at
+	//the input points themselves. Either way the party is woken
+	//afterwards, because if a character is parked this input may
+	//be the one it was waiting for.
 	private static void hostRouteInput(boolean heroSide, Order o) {
 		if (!active || role != Role.HOST) return;
 		Char ch = heroSide ? Dungeon.hero : PlayerAlly.findAlly();
-		boolean busy;
-		synchronized (queueLock) {
-			busy = heroSide ? heroBusy : allyBusy;
-		}
-		if (busy && ch != null && ch.isAlive()) {
+		boolean inFlight = ch != null && ch.isAlive() && (heroSide
+				? ((Hero) ch).curAction != null
+				: ((PlayerAlly) ch).hasOrders());
+		if (inFlight) {
 			if ("WAIT".equals(o.kind)) {
 				if (heroSide) {
 					((Hero) ch).interrupt();
@@ -733,52 +708,38 @@ public class CoopSession {
 			}
 			synchronized (queueLock) {
 				if (heroSide) {
-					pendingHero = null;
-					liveHero = null;
+					slotHero = null;
 				} else {
-					pendingAlly = null;
-					liveAlly = null;
+					slotAlly = null;
 				}
-				recomputePendingTicksLocked();
+				recomputeSlotTicksLocked();
 			}
 		} else {
 			synchronized (queueLock) {
 				if (heroSide) {
-					pendingHero = o;
+					slotHero = o;
 				} else {
-					pendingAlly = o;
+					slotAlly = o;
 				}
-				recomputePendingTicksLocked();
+				recomputeSlotTicksLocked();
 			}
-			//if the game is frozen, this input may be the one that
-			//unfreezes it: merge right away
-			hostMergeAndMaybeRelease();
 		}
+		wakeParty();
 	}
 
-	//the clear (X) button: takes back the local player's pending
-	//slot. Live slots and in-flight actions belong to the running
-	//simulation and are never cleared from outside it. (On the
-	//guest, a clear after the host already turned the intent into
-	//an in-flight replacement can't take that back either: it only
-	//drops the host's pending slot.)
+	//the clear (X) button: takes back the local player's slotted
+	//order. An action already in flight belongs to the running
+	//simulation and is never cleared from outside it: like
+	//vanilla, the way to change a started action is to click a
+	//new one. (On the guest, a clear after the host already
+	//turned the intent into an in-flight replacement can't take
+	//that back either: it only drops the host's slot.)
 	public static void clearLocalQueue() {
 		if (!active) return;
 		if (role == Role.HOST) {
 			synchronized (queueLock) {
-				//the live slot too, but only while frozen: an
-				//input merges into it instantly at freeze time, so
-				//pending-only clearing would leave the X nothing
-				//to take back. Once a release has fired, though,
-				//the live slot is committed work the release rule
-				//already counted: clearing it then strands the
-				//partner mid-action with nobody left to release
-				//the next freeze (the coop21 X freeze). After a
-				//release, an in-flight order is replaced by
-				//clicking, not cleared.
-				pendingHero = null;
-				if (frozen) liveHero = null;
-				recomputePendingTicksLocked();
+				slotHero = null;
+				recomputeSlotTicksLocked();
 			}
 		} else if (role == Role.GUEST) {
 			guestIntentSent = false;
@@ -787,157 +748,118 @@ public class CoopSession {
 	}
 
 	//***
-	// Feeding: the characters' in-sim input points (host only)
+	// The input points: feeding, holding, parking (host only)
 	//***
 
-	//takes a character's live slot: the slotted action, and the
-	//slot is empty afterwards
-	private static Order takeLive(boolean heroSide) {
+	//what a character's input point decided: take the slotted
+	//order (FED), stand still and let time pass because the
+	//partner still has work (HOLD), or park because the whole
+	//party is idle (PARK)
+	public static final int INPUT_FED = 0;
+	public static final int INPUT_HOLD = 1;
+	public static final int INPUT_PARK = 2;
+
+	//takes a character's slot: the slotted order, and the slot is
+	//empty afterwards. The readout's slot totals are recomputed
+	//here too, so they describe the slot's contents at every
+	//moment, not just after input-side mutations.
+	private static Order takeSlot(boolean heroSide) {
+		Order o;
 		synchronized (queueLock) {
-			Order o = heroSide ? liveHero : liveAlly;
+			o = heroSide ? slotHero : slotAlly;
 			if (heroSide) {
-				liveHero = null;
+				slotHero = null;
 			} else {
-				liveAlly = null;
+				slotAlly = null;
 			}
-			return o;
+			recomputeSlotTicksLocked();
 		}
-	}
-
-	//called on the actor thread from Hero.act()'s input point:
-	//consume the hero's slotted action, if any. A cell order is
-	//set up exactly as a tap would set it up (Hero.handle), and the
-	//caller executes one step of it in the same act() call; a wait
-	//order spends its time here via Hero.rest, exactly like the
-	//wait button. Returns false when the slot is empty (the caller
-	//then parks, freezing time). O(1): a slot take and one vanilla
-	//input call, no I/O, no sleeps.
-	public static boolean feedHero(Hero hero) {
-		if (!active || hero == null) return false;
-		//reaching this input point means the previous action (if
-		//any) has completed; a successful feed below starts the
-		//next one. These flips are the busy signal routing and the
-		//release rule read.
-		synchronized (queueLock) {
-			heroBusy = false;
-		}
-		Order o = takeLive(true);
-		if (o == null) return false;
-		synchronized (queueLock) {
-			heroBusy = true;
-		}
-		if ("WAIT".equals(o.kind)) {
-			hero.rest(false);
-			return true;
-		}
-		hero.handle(o.cell);
-		return true;
-	}
-
-	//called on the actor thread from PlayerAlly.act()'s input point:
-	//consume player 2's slotted action into the ally's order
-	//fields, exactly as a tap would (handleCell/queueWait); the
-	//caller then executes one step of it. False when the slot is
-	//empty. Same O(1) contract as feedHero.
-	public static boolean feedAlly(PlayerAlly ally) {
-		if (!active || ally == null) return false;
-		//the hero's busy-signal pattern, at the ally's input point
-		synchronized (queueLock) {
-			allyBusy = false;
-		}
-		Order o = takeLive(false);
-		if (o == null) return false;
-		synchronized (queueLock) {
-			allyBusy = true;
-		}
-		if ("WAIT".equals(o.kind)) {
-			ally.queueWait();
-			return true;
-		}
-		return ally.handleCell(o.cell);
-	}
-
-	//***
-	// Freezes
-	//***
-
-	//called on the actor thread when a session character parks for
-	//input with an empty slot: the simulation is now frozen. The
-	//host merges its pending slots into the live slots, and the
-	//freeze ends when the release rule (see computeReleaseLocked)
-	//says both characters have work again. A freeze is also a
-	//settled state, so the host pushes a delta pass right away
-	//rather than waiting for the next cadence tick.
-	public static void onCharacterParked() {
-		if (!active) return;
-		synchronized (queueLock) {
-			frozen = true;
-		}
-		if (role == Role.HOST) {
-			hostMergeAndMaybeRelease();
+		if (o != null) {
+			//an order was just consumed: push the guest a prompt
+			//delta so its readout follows the feed
 			wakeDeltaThread();
 		}
+		return o;
 	}
 
-	//host only, and only while frozen: fold the pending slots into
-	//the live slots as replacements (a pending slot replaces the
-	//live one; no pending slot leaves the live one as it was, so a
-	//character can keep an un-fed action across a freeze), and end
-	//the freeze if the release rule passes. Called at the host's
-	//own park and whenever an input is routed while frozen.
-	private static void hostMergeAndMaybeRelease() {
-		boolean release;
+	//the party-idle test, run in-sim at a character's input point
+	//when its own slot is empty: the party is idle when the
+	//partner has no slotted order and no action in flight. Both
+	//facts are read here, on the actor thread, at the moment the
+	//decision is acted on: the partner's in-flight state is the
+	//engine's own (Hero.curAction, the ally's order fields), and
+	//a partner that is dead or gone never blocks idleness. This
+	//test is the whole replacement for the old freeze/release
+	//protocol: a character parks only when it passes, so the
+	//actor thread can never sleep with work outstanding.
+	private static boolean partyIdle(boolean heroSide) {
 		synchronized (queueLock) {
-			if (!active || role != Role.HOST || !frozen) return;
-			if (pendingHero != null) {
-				liveHero = pendingHero;
-				pendingHero = null;
-			}
-			if (pendingAlly != null) {
-				liveAlly = pendingAlly;
-				pendingAlly = null;
-			}
-			hostHeroPendingTicks = 0;
-			hostAllyPendingTicks = 0;
-			release = computeReleaseLocked();
-			if (release) frozen = false;
+			if (heroSide ? slotAlly != null : slotHero != null) return false;
 		}
-		if (release) releaseParked();
+		if (heroSide) {
+			PlayerAlly ally = PlayerAlly.findAlly();
+			return ally == null || !ally.isAlive() || !ally.hasOrders();
+		} else {
+			Hero hero = Dungeon.hero;
+			return hero == null || !hero.isAlive() || hero.curAction == null;
+		}
 	}
 
-	//the release rule: the freeze ends when both characters have
-	//work, where work means a live action waiting or an action in
-	//flight (a character can be busy with a fed action, its slot
-	//empty, while the other parks). A character that is dead or
-	//gone counts as having work: there is nothing to wait for on
-	//its behalf. Caller must hold queueLock.
-	//
-	//"In flight" is the busy flags, NOT the characters' live
-	//action fields. coop13 read Hero.curAction / the ally's order
-	//fields / the parked flags directly, from input and net
-	//threads, at wall-clock moments: when a character's action
-	//finished while the actor thread was blocked on its partner's
-	//park, that character read as neither busy nor parked, and the
-	//release was refused for a character whose input point could
-	//not run until the release it was blocking (the coop13
-	//deadlock). The busy flags flip only in-sim, at the
-	//characters' input points, so they always hold the value the
-	//release decision needs.
-	private static boolean computeReleaseLocked() {
-		Hero hero = Dungeon.hero;
-		PlayerAlly ally = PlayerAlly.findAlly();
-		boolean heroWork = liveHero != null || heroBusy
-				|| hero == null || !hero.isAlive();
-		boolean allyWork = liveAlly != null || allyBusy
-				|| ally == null || !ally.isAlive();
-		return heroWork && allyWork;
+	//called on the actor thread from Hero.act()'s input point.
+	//With a slotted order: set it up exactly as a tap would (a
+	//cell order via Hero.handle, which the caller then steps in
+	//the same act() call; a wait order spends its time here via
+	//Hero.rest, exactly like the wait button) and answer FED.
+	//Without one: PARK when the party is idle, HOLD while the
+	//partner still has work. O(1): a slot take and at most one
+	//vanilla input call, no I/O, no sleeps.
+	public static int heroInputPoint(Hero hero) {
+		if (!active || hero == null) return INPUT_PARK;
+		Order o = takeSlot(true);
+		if (o != null) {
+			if ("WAIT".equals(o.kind)) {
+				hero.rest(false);
+				return INPUT_FED;
+			}
+			hero.handle(o.cell);
+			if (hero.curAction != null) return INPUT_FED;
+			//the order couldn't start an action (a target that
+			//vanished, an unreachable cell): fall through and let
+			//the idle test decide, rather than reporting a feed
+			//that leaves the hero standing at a park anyway
+		}
+		return partyIdle(true) ? INPUT_PARK : INPUT_HOLD;
 	}
 
-	//releases whichever character is parked: next() is a no-op for
-	//an actor that isn't the parked one, and for the parked one it
-	//is the only exit from the park (the render thread's update
-	//loop then wakes the actor thread, as with ordinary input)
-	private static void releaseParked() {
+	//called on the actor thread from PlayerAlly.act()'s input
+	//point: the heroInputPoint pattern for player 2's character,
+	//feeding the order into the ally's order fields exactly as a
+	//tap would (handleCell/queueWait); the caller then executes
+	//one step of it.
+	public static int allyInputPoint(PlayerAlly ally) {
+		if (!active || ally == null) return INPUT_PARK;
+		Order o = takeSlot(false);
+		if (o != null) {
+			if ("WAIT".equals(o.kind)) {
+				ally.queueWait();
+				return INPUT_FED;
+			}
+			if (ally.handleCell(o.cell)) return INPUT_FED;
+			//couldn't start: fall through to the idle test
+		}
+		return partyIdle(false) ? INPUT_PARK : INPUT_HOLD;
+	}
+
+	//releases whichever character is parked, if any: next() is a
+	//no-op for an actor that isn't the parked one, and for the
+	//parked one it is the only exit from the park (the render
+	//thread's update loop then wakes the actor thread, as with
+	//ordinary input). Called whenever an input is routed: if a
+	//character is parked, the input may be what it was waiting
+	//for. A wake that lands mid-act is not lost, because the
+	//render loop's wake is gated on the parked actor's current
+	//being cleared, which next() arranges whenever it lands.
+	private static void wakeParty() {
 		if (Dungeon.hero != null) {
 			Dungeon.hero.next();
 		}
@@ -955,26 +877,23 @@ public class CoopSession {
 	//Hero.checkVisibleMobs, Char.hit, PlayerAlly.interruptMove and
 	//PlayerAlly.act's new-enemy branch) when an interrupt cancels
 	//either character's action: damage, an attack attempt, a newly
-	//seen enemy. Zeroes both characters' live and pending slots.
-	//The interrupted character's own action is already cancelled by
-	//the game's mechanics; the other character finishes its current
-	//action, then parks at its empty slot. Host-side only in
-	//effect: the guest's actors never act, so its funnels never
-	//fire, and the readout change reaches it in the next delta's
-	//queue status. Runs on the actor thread: keep it brief and
-	//synchronized.
+	//seen enemy. Zeroes both characters' slots. The interrupted
+	//character's own action is already cancelled by the game's
+	//mechanics; the other character finishes its current action,
+	//then finds an empty slot at its input point and holds or
+	//parks by the party-idle rule. Host-side only in effect: the
+	//guest's actors never act, so its funnels never fire, and the
+	//readout change reaches it in the next delta's queue status.
+	//Runs on the actor thread: keep it brief and synchronized.
 	public static void noteInterrupt() {
 		if (!active) return;
 		boolean cleared;
 		synchronized (queueLock) {
-			cleared = liveHero != null || liveAlly != null
-					|| pendingHero != null || pendingAlly != null;
-			liveHero = null;
-			liveAlly = null;
-			pendingHero = null;
-			pendingAlly = null;
-			hostHeroPendingTicks = 0;
-			hostAllyPendingTicks = 0;
+			cleared = slotHero != null || slotAlly != null;
+			slotHero = null;
+			slotAlly = null;
+			hostHeroSlotTicks = 0;
+			hostAllySlotTicks = 0;
 		}
 		if (cleared) {
 			GLog.w("Interrupted: both queues cleared.");
@@ -985,16 +904,12 @@ public class CoopSession {
 	// Tick accounting, for the queue readout (host only)
 	//***
 
-	//in-flight action remainder + live slot cost for one character,
-	//computed from the current simulation state. The in-flight part
-	//is an estimate (see the flat one-tick branch inline); the slot
-	//costs are exact path costs.
+	//the in-flight action remainder for one character, computed
+	//from the current simulation state: an estimate (see the flat
+	//one-tick branch inline). The slotted order's cost is priced
+	//separately (slotTicks) and added by totalTicks.
 	private static float simTicks(boolean heroSide) {
 		if (Dungeon.level == null) return 0;
-		Order live;
-		synchronized (queueLock) {
-			live = heroSide ? liveHero : liveAlly;
-		}
 		Char ch;
 		int from;
 		float total = 0;
@@ -1035,44 +950,36 @@ public class CoopSession {
 				}
 			}
 		}
-		if (live != null) {
-			if ("WAIT".equals(live.kind)) {
-				total += Actor.TICK;
-			} else {
-				total += cellCost(ch, from, live.cell);
-			}
-		}
 		return total;
 	}
 
-	//host only: recompute both pending tick totals. Caller must hold
+	//host only: recompute both slot tick totals. Caller must hold
 	//queueLock. The totals chain from wherever each character's
-	//committed actions end, so a pending slot's cost is priced
-	//against the position the character will actually start it
-	//from.
-	private static void recomputePendingTicksLocked() {
+	//committed actions end, so a slot's cost is priced against
+	//the position the character will actually start it from.
+	private static void recomputeSlotTicksLocked() {
 		if (role != Role.HOST) return;
-		hostHeroPendingTicks = pendingTicks(true);
-		hostAllyPendingTicks = pendingTicks(false);
+		hostHeroSlotTicks = slotTicks(true);
+		hostAllySlotTicks = slotTicks(false);
 	}
 
-	private static float pendingTicks(boolean heroSide) {
-		Order pending;
+	private static float slotTicks(boolean heroSide) {
+		Order slot;
 		synchronized (queueLock) {
-			pending = heroSide ? pendingHero : pendingAlly;
+			slot = heroSide ? slotHero : slotAlly;
 		}
-		if (pending == null || Dungeon.level == null) return 0;
+		if (slot == null || Dungeon.level == null) return 0;
 		Char ch = heroSide ? Dungeon.hero : PlayerAlly.findAlly();
 		if (ch == null || !ch.isAlive()) return 0;
 		int from = chainEndCell(heroSide, ch);
-		if ("WAIT".equals(pending.kind)) {
+		if ("WAIT".equals(slot.kind)) {
 			return Actor.TICK;
 		}
-		return cellCost(ch, from, pending.cell);
+		return cellCost(ch, from, slot.cell);
 	}
 
 	//where a character's already-committed chain ends: its
-	//in-flight destination, then the live slot's destination.
+	//in-flight destination, then the slotted order's destination.
 	//Mirrors simTicks' chaining, without the costs.
 	private static int chainEndCell(boolean heroSide, Char ch) {
 		int from = ch.pos;
@@ -1089,12 +996,12 @@ public class CoopSession {
 			int target = ally.inFlightTargetCell();
 			if (target >= 0) from = target;
 		}
-		Order live;
+		Order slot;
 		synchronized (queueLock) {
-			live = heroSide ? liveHero : liveAlly;
+			slot = heroSide ? slotHero : slotAlly;
 		}
-		if (live != null && !"WAIT".equals(live.kind)) {
-			from = live.cell;
+		if (slot != null && !"WAIT".equals(slot.kind)) {
+			from = slot.cell;
 		}
 		return from;
 	}
@@ -1336,7 +1243,8 @@ public class CoopSession {
 		deltaThread = null;
 	}
 
-	//asks the delta thread for an immediate pass (a freeze began)
+	//asks the delta thread for an immediate pass (an order was
+	//just consumed at an input point)
 	private static void wakeDeltaThread() {
 		synchronized (deltaWake) {
 			deltaWake.notifyAll();
