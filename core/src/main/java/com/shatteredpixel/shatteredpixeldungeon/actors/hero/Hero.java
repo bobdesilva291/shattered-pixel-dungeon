@@ -222,6 +222,14 @@ public class Hero extends Char {
 	private int defenseSkill = 5;
 
 	public boolean ready = false;
+
+	//multiplayer fork (phase 3): in an online session, the hero's
+	//own field of view, computed from the hero on every act and
+	//used for the hero's simulation decisions (see act()). Kept
+	//separate from level.heroFOV, which follows whichever
+	//character the local player controls and so differs between
+	//the two clients.
+	private boolean[] sessionFOV = null;
 	public boolean damageInterrupt = true;
 	public HeroAction curAction = null;
 	public HeroAction lastAction = null;
@@ -847,7 +855,25 @@ public class Hero extends Char {
 	public boolean act() {
 		
 		//calls to dungeon.observe will also update hero's local FOV.
-		fieldOfView = Dungeon.level.heroFOV;
+		if (CoopSession.active) {
+			//multiplayer fork (phase 3): level.heroFOV follows the
+			//locally controlled character (player 2's character on
+			//the guest), so it is a rendering quantity, not the
+			//hero's vision. Simulation decisions below, above all
+			//checkVisibleMobs' new-enemy interrupt, must use the
+			//hero's own vision, computed identically on both
+			//clients: maintain a personal FOV, the same pattern
+			//PlayerAlly uses. (Reading heroFOV here made the
+			//guest's hero interrupt for enemies only player 2
+			//could see, diverging the two games.)
+			if (sessionFOV == null || sessionFOV.length != Dungeon.level.length()) {
+				sessionFOV = new boolean[Dungeon.level.length()];
+			}
+			Dungeon.level.updateFieldOfView(this, sessionFOV);
+			fieldOfView = sessionFOV;
+		} else {
+			fieldOfView = Dungeon.level.heroFOV;
+		}
 
 		if (buff(Endure.EndureTracker.class) != null){
 			buff(Endure.EndureTracker.class).endEnduring();
