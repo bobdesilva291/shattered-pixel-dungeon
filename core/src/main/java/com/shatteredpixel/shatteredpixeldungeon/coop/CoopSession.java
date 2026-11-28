@@ -752,11 +752,10 @@ public class CoopSession {
 	//***
 
 	//what a character's input point decided: take the slotted
-	//order (FED), stand still and let time pass because the
-	//partner still has work (HOLD), or park because the whole
-	//party is idle (PARK)
+	//order (FED), or park (PARK). Parking covers every other
+	//case: no order yet, or an order the both-must-queue gate
+	//isn't ready to start (see heroInputPoint).
 	public static final int INPUT_FED = 0;
-	public static final int INPUT_HOLD = 1;
 	public static final int INPUT_PARK = 2;
 
 	//takes a character's slot: the slotted order, and the slot is
@@ -782,53 +781,60 @@ public class CoopSession {
 		return o;
 	}
 
-	//the party-idle test, run in-sim at a character's input point
-	//when its own slot is empty: the party is idle when the
-	//partner has no slotted order and no action in flight. Both
-	//facts are read here, on the actor thread, at the moment the
-	//decision is acted on: the partner's in-flight state is the
-	//engine's own (Hero.curAction, the ally's order fields), and
-	//a partner that is dead or gone never blocks idleness. This
-	//test is the whole replacement for the old freeze/release
-	//protocol: a character parks only when it passes, so the
-	//actor thread can never sleep with work outstanding.
-	private static boolean partyIdle(boolean heroSide) {
+	//the both-must-queue gate, run in-sim at a character's input
+	//point (coop24, Micah's rule): time may flow for a character
+	//only while BOTH players have an action queued or in flight.
+	//The partner counts as having work with a slotted order or an
+	//action in flight (the engine's own state: Hero.curAction,
+	//the ally's order fields), and a partner that is dead or gone
+	//always counts: there is nothing to wait for on its behalf.
+	//Both facts are read here, on the actor thread, at the moment
+	//the decision is acted on. A gate that fails parks the
+	//character, which sleeps the actor thread: that sleep IS the
+	//pause the rule wants, and the partner's next input wakes it
+	//(wakeParty) to re-evaluate here.
+	private static boolean partnerHasWork(boolean heroSide) {
 		synchronized (queueLock) {
-			if (heroSide ? slotAlly != null : slotHero != null) return false;
+			if (heroSide ? slotAlly != null : slotHero != null) return true;
 		}
 		if (heroSide) {
 			PlayerAlly ally = PlayerAlly.findAlly();
-			return ally == null || !ally.isAlive() || !ally.hasOrders();
+			return ally == null || !ally.isAlive() || ally.hasOrders();
 		} else {
 			Hero hero = Dungeon.hero;
-			return hero == null || !hero.isAlive() || hero.curAction == null;
+			return hero == null || !hero.isAlive() || hero.curAction != null;
 		}
 	}
 
 	//called on the actor thread from Hero.act()'s input point.
-	//With a slotted order: set it up exactly as a tap would (a
-	//cell order via Hero.handle, which the caller then steps in
-	//the same act() call; a wait order spends its time here via
-	//Hero.rest, exactly like the wait button) and answer FED.
-	//Without one: PARK when the party is idle, HOLD while the
-	//partner still has work. O(1): a slot take and at most one
+	//With a slotted order AND the gate open: set the order up
+	//exactly as a tap would (a cell order via Hero.handle, which
+	//the caller then steps in the same act() call; a wait order
+	//spends its time here via Hero.rest, exactly like the wait
+	//button) and answer FED. Otherwise PARK: with no order there
+	//is nothing to start, and with the gate closed the order
+	//stays in its slot until the partner queues (their input
+	//wakes us and we re-evaluate). Note the slot is only consumed
+	//once the gate passes, so a parked character never loses its
+	//queued action. O(1): a slot peek/take and at most one
 	//vanilla input call, no I/O, no sleeps.
 	public static int heroInputPoint(Hero hero) {
 		if (!active || hero == null) return INPUT_PARK;
-		Order o = takeSlot(true);
-		if (o != null) {
-			if ("WAIT".equals(o.kind)) {
-				hero.rest(false);
-				return INPUT_FED;
-			}
-			hero.handle(o.cell);
-			if (hero.curAction != null) return INPUT_FED;
-			//the order couldn't start an action (a target that
-			//vanished, an unreachable cell): fall through and let
-			//the idle test decide, rather than reporting a feed
-			//that leaves the hero standing at a park anyway
+		synchronized (queueLock) {
+			if (slotHero == null) return INPUT_PARK;
 		}
-		return partyIdle(true) ? INPUT_PARK : INPUT_HOLD;
+		if (!partnerHasWork(true)) return INPUT_PARK;
+		Order o = takeSlot(true);
+		if (o == null) return INPUT_PARK;
+		if ("WAIT".equals(o.kind)) {
+			hero.rest(false);
+			return INPUT_FED;
+		}
+		hero.handle(o.cell);
+		//if the order couldn't start an action (a target that
+		//vanished, an unreachable cell) it is consumed anyway and
+		//the hero parks at the tail, like a fizzled tap in vanilla
+		return INPUT_FED;
 	}
 
 	//called on the actor thread from PlayerAlly.act()'s input
@@ -838,16 +844,18 @@ public class CoopSession {
 	//one step of it.
 	public static int allyInputPoint(PlayerAlly ally) {
 		if (!active || ally == null) return INPUT_PARK;
-		Order o = takeSlot(false);
-		if (o != null) {
-			if ("WAIT".equals(o.kind)) {
-				ally.queueWait();
-				return INPUT_FED;
-			}
-			if (ally.handleCell(o.cell)) return INPUT_FED;
-			//couldn't start: fall through to the idle test
+		synchronized (queueLock) {
+			if (slotAlly == null) return INPUT_PARK;
 		}
-		return partyIdle(false) ? INPUT_PARK : INPUT_HOLD;
+		if (!partnerHasWork(false)) return INPUT_PARK;
+		Order o = takeSlot(false);
+		if (o == null) return INPUT_PARK;
+		if ("WAIT".equals(o.kind)) {
+			ally.queueWait();
+			return INPUT_FED;
+		}
+		ally.handleCell(o.cell);
+		return INPUT_FED;
 	}
 
 	//releases whichever character is parked, if any: next() is a
@@ -1553,11 +1561,18 @@ public class CoopSession {
 			}
 		}
 
+		ArrayList<int[]> attacks = new ArrayList<>();
+		synchronized (atkQueue) {
+			while (!atkQueue.isEmpty() && attacks.size() < 20) {
+				attacks.add(atkQueue.poll());
+			}
+		}
+
 		if (spawn.length() == 0 && move.length() == 0 && hp.length() == 0
 				&& state.length() == 0
 				&& die.length() == 0 && heap.length() == 0 && heapDel.length() == 0
 				&& cells == null && heroState == null && buffs.length() == 0
-				&& logs.isEmpty() && sounds.isEmpty() && !qChanged) {
+				&& logs.isEmpty() && sounds.isEmpty() && attacks.isEmpty() && !qChanged) {
 			return;
 		}
 		StringBuilder msg = new StringBuilder("{\"type\":\"delta\"");
@@ -1588,6 +1603,16 @@ public class CoopSession {
 			String sep = "";
 			for (String sound : sounds) {
 				msg.append(sep).append('"').append(escJson(sound)).append('"');
+				sep = ",";
+			}
+			msg.append(']');
+		}
+		if (!attacks.isEmpty()) {
+			msg.append(",\"atk\":[");
+			String sep = "";
+			for (int[] atk : attacks) {
+				msg.append(sep).append('[').append(atk[0]).append(',')
+						.append(atk[1]).append(',').append(atk[2]).append(']');
 				sep = ",";
 			}
 			msg.append(']');
@@ -1654,6 +1679,41 @@ public class CoopSession {
 			lastSoundAt.put(name, now);
 			if (soundQueue.size() < 32) {
 				soundQueue.add(name);
+			}
+		}
+	}
+
+	//***
+	// Attack animation forwarding (host)
+	//***
+
+	//an attack is a moment, not a state: the state stream can't
+	//carry it (a swing that misses changes no position or HP), so
+	//the host captures the animation where the engine plays it,
+	//at CharSprite.attack/zap, and forwards it as an event. The
+	//guest replays the same call on the attacker's puppet
+	//sprite. Entries are {attacker actor id, target cell, kind}
+	//with kind 0 = attack, 1 = zap.
+	private static final ArrayDeque<int[]> atkQueue = new ArrayDeque<>();
+
+	public static void noteSpriteAttack(Char attacker, int cell, boolean zap) {
+		if (!active || role != Role.HOST || !started) return;
+		if (attacker == null) return;
+		synchronized (atkQueue) {
+			if (atkQueue.size() < 32) {
+				atkQueue.add(new int[]{attacker.id(), cell, zap ? 1 : 0});
+			}
+		}
+	}
+
+	//the operate animation (picking up, unlocking, interacting):
+	//same event class as an attack, kind 2 in the same queue
+	public static void noteSpriteOperate(Char ch, int cell) {
+		if (!active || role != Role.HOST || !started) return;
+		if (ch == null) return;
+		synchronized (atkQueue) {
+			if (atkQueue.size() < 32) {
+				atkQueue.add(new int[]{ch.id(), cell, 2});
 			}
 		}
 	}
@@ -1806,7 +1866,27 @@ public class CoopSession {
 		}
 		PlayerAlly ally = PlayerAlly.findAlly();
 		boolean allyMoved = false;
+		boolean cellsChanged = false;
 		String body;
+
+		//terrain first: everything else in this batch (moves,
+		//spawns, the fog refresh at the end) reads the map, and a
+		//terrain change can redraw player 2's sight lines (a door
+		//opening), so the rest of the batch should see it applied
+		body = arrayBody(line, "cells");
+		if (body != null) {
+			ArrayList<String> f = splitTopLevel(body);
+			for (int i = 0; i + 1 < f.size(); i += 2) {
+				int cell = leafInt(f.get(i), -1);
+				int terrain = leafInt(f.get(i + 1), -1);
+				if (cell < 0 || cell >= Dungeon.level.map.length || terrain < 0) continue;
+				if (Dungeon.level.map[cell] != terrain) {
+					cellsChanged = true;
+				}
+				Dungeon.level.map[cell] = terrain;
+				GameScene.updateMap(cell);
+			}
+		}
 
 		body = arrayBody(line, "spawn");
 		if (body != null) {
@@ -1985,18 +2065,6 @@ public class CoopSession {
 			}
 		}
 
-		body = arrayBody(line, "cells");
-		if (body != null) {
-			ArrayList<String> f = splitTopLevel(body);
-			for (int i = 0; i + 1 < f.size(); i += 2) {
-				int cell = leafInt(f.get(i), -1);
-				int terrain = leafInt(f.get(i + 1), -1);
-				if (cell < 0 || cell >= Dungeon.level.map.length || terrain < 0) continue;
-				Dungeon.level.map[cell] = terrain;
-				GameScene.updateMap(cell);
-			}
-		}
-
 		body = arrayBody(line, "heroState");
 		if (body != null) {
 			ArrayList<String> f = splitTopLevel(body);
@@ -2080,10 +2148,39 @@ public class CoopSession {
 			}
 		}
 
-		if (allyMoved && ShatteredPixelDungeon.scene() instanceof GameScene) {
+		body = arrayBody(line, "atk");
+		if (body != null) {
+			for (String entry : splitTopLevel(body)) {
+				ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+				if (f.size() < 3) continue;
+				Char ch = findPuppet(leafInt(f.get(0), -1));
+				if (ch == null || ch.sprite == null) continue;
+				int cell = leafInt(f.get(1), -1);
+				if (cell < 0) continue;
+				//replay the animation the host's sprite played.
+				//The sprite hook fires here too, but it only
+				//forwards on the host, so this cannot loop.
+				int kind = leafInt(f.get(2), 0);
+				if (kind == 1) {
+					ch.sprite.zap(cell);
+				} else if (kind == 2) {
+					ch.sprite.operate(cell);
+				} else {
+					ch.sprite.attack(cell);
+				}
+			}
+		}
+
+		if ((allyMoved || cellsChanged) && ShatteredPixelDungeon.scene() instanceof GameScene) {
 			//fog follows player 2: recompute it from the ally,
 			//which is what Dungeon.observe does with the guest's
-			//viewer (observe also refreshes the scene's fog)
+			//viewer (observe also refreshes the scene's fog and
+			//every mob sprite's visibility). It must also run
+			//when only terrain changed: an enemy opening a door
+			//redraws the ally's sight lines even though the ally
+			//never moved, and without this the enemy stays
+			//invisible until the ally's next step (the coop23
+			//door blindness).
 			Dungeon.observe();
 		}
 	}

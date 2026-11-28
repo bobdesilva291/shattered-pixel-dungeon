@@ -914,9 +914,10 @@ public class Hero extends Char {
 				//multiplayer fork (phase 3): in an online session the
 				//hero is driven by the players' orders, not by local
 				//control. At this input point the session feeds its
-				//slotted order, or the hero holds while its partner
-				//still has work, or (only when the whole party is
-				//idle) it parks, the vanilla way. The phase 2 hold
+				//slotted order when the both-must-queue gate is open
+				//(the partner has an order queued or in flight), and
+				//otherwise the hero parks, the vanilla way, with any
+				//queued order kept in its slot. The phase 2 hold
 				//branch below must not fire here: control is never
 				//toggled in a session, so who is "controlled"
 				//locally says nothing about whose turn it is.
@@ -930,14 +931,6 @@ public class Hero extends Char {
 					if (curAction != null) {
 						return actCurrentAction();
 					}
-				} else if (input == CoopSession.INPUT_HOLD) {
-					//the partner still has work: hold position and
-					//let time pass, the phase 2 hold's pattern.
-					//Parking here would sleep the actor thread on
-					//the hero with the partner's action stranded
-					//mid-flight.
-					busy();
-					spendAndNext( TICK );
 				} else {
 					ready();
 				}

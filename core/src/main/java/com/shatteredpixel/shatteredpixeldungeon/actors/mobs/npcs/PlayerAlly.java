@@ -443,16 +443,10 @@ public class PlayerAlly extends DirectableAlly {
 				if (input == CoopSession.INPUT_FED) {
 					continue;
 				}
-				if (input == CoopSession.INPUT_HOLD) {
-					//the hero still has work: hold position and let
-					//time pass instead of parking. Parking here
-					//would sleep the actor thread on the ally with
-					//the hero's action stranded mid-flight.
-					spend(TICK);
-					return true;
-				}
-				//the whole party is idle: park like the controlled
-				//ally does, until input releases us. The camera
+				//park like the controlled ally does, until input
+				//releases us: either we have no order yet, or ours
+				//is waiting on the both-must-queue gate (the hero
+				//has nothing queued or in flight). The camera
 				//follows on player 2's own client only.
 				awaitingInput = true;
 				if (CoopSession.isGuest() && sprite != null) {

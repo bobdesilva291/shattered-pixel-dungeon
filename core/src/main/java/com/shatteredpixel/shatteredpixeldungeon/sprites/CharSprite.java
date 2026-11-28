@@ -24,6 +24,7 @@ package com.shatteredpixel.shatteredpixeldungeon.sprites;
 import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.effects.DarkBlock;
 import com.shatteredpixel.shatteredpixeldungeon.effects.EmoIcon;
 import com.shatteredpixel.shatteredpixeldungeon.effects.Flare;
@@ -261,6 +262,10 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 		animCallback = callback;
 		turnTo( ch.pos, cell );
 		play( attack );
+		//multiplayer fork: the host forwards attack animations to
+		//the co-op guest, whose puppets would otherwise never
+		//animate an attack (no-op outside a host session)
+		CoopSession.noteSpriteAttack( ch, cell, false );
 	}
 	
 	public void operate( int cell ) {
@@ -271,6 +276,8 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 		animCallback = callback;
 		turnTo( ch.pos, cell );
 		play( operate );
+		//multiplayer fork: see attack() above
+		CoopSession.noteSpriteOperate( ch, cell );
 	}
 	
 	public void zap( int cell ) {
@@ -281,6 +288,8 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 		animCallback = callback;
 		turnTo( ch.pos, cell );
 		play( zap );
+		//multiplayer fork: see attack() above
+		CoopSession.noteSpriteAttack( ch, cell, true );
 	}
 	
 	public void turnTo( int from, int to ) {
