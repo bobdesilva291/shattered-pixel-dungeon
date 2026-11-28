@@ -652,6 +652,38 @@ public class CoopSession {
 	}
 
 	//***
+	// Session blocks: voluntary activations that bypass the queue
+	//***
+
+	//Item use executes on the render thread and charges time via
+	//spendAndNext, entirely outside the actor step structure the
+	//queue is built on, so it is blocked for the whole session.
+	//Item.execute's own early return cannot stop subclass overrides
+	//(they run their effects after super.execute returns), so every
+	//UI entry point that can invoke an item action checks here
+	//first. Returns true when the caller must not proceed.
+	public static boolean blockItemUse() {
+		if (active) {
+			GLog.w("Item use isn't available in online play yet.");
+			return true;
+		}
+		return false;
+	}
+
+	//Activated abilities (armor abilities, combo moves, monk
+	//abilities, preparation, weapon abilities, tome spells) have
+	//the same shape as item use: render-thread execution, time
+	//charged via spendAndNext, no actor step anywhere. Blocked for
+	//the whole session at their two dispatch funnels.
+	public static boolean blockAbilityUse() {
+		if (active) {
+			GLog.w("Abilities aren't available in online play yet.");
+			return true;
+		}
+		return false;
+	}
+
+	//***
 	// Building actions: every input is routed by the host
 	//***
 

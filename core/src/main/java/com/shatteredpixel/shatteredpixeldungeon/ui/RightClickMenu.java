@@ -24,6 +24,7 @@ package com.shatteredpixel.shatteredpixeldungeon.ui;
 import com.shatteredpixel.shatteredpixeldungeon.Chrome;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.items.Item;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.PixelScene;
@@ -125,7 +126,7 @@ public class RightClickMenu extends Component {
 					if (childOffset != null){
 						GameScene.nextWndOffset(childOffset);
 					}
-					if (item != null){
+					if (item != null && !CoopSession.blockItemUse()){
 						item.execute(Dungeon.hero, options[finalI]);
 
 						if (options[finalI].equals(item.defaultAction()) && item.usesTargeting){

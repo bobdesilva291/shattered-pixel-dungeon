@@ -129,7 +129,7 @@ public class Item implements Bundlable {
 			
 			GameScene.pickUp( this, pos );
 			Sample.INSTANCE.play( Assets.Sounds.ITEM );
-			hero.spendAndNext( pickupDelay() );
+			hero.spendAndNextOutsideAction( pickupDelay() );
 			return true;
 			
 		} else {
@@ -158,14 +158,16 @@ public class Item implements Bundlable {
 	
 	public void execute( Hero hero, String action ) {
 
-		//multiplayer fork (phase 3): using an item changes the
-		//simulation locally, so it is blocked during an online session
-		//until item use goes through the lockstep pipeline. This is the
-		//central entry point: the backpack, quickslots, and item menus
-		//all route through here. (Walking onto an item to pick it up
-		//does not, and stays allowed.)
-		if (CoopSession.active) {
-			GLog.w("Item use isn't available in online play yet.");
+		//multiplayer fork (phase 3): using an item executes on the
+		//render thread and charges time outside the actor step
+		//structure, so it is blocked during an online session. This
+		//check alone cannot stop subclass overrides (they run their
+		//effects after super.execute returns), so the UI entry
+		//points that invoke item actions check blockItemUse first;
+		//this remains as the backstop for the actions the base
+		//class itself handles (drop, throw). (Picking an item up
+		//does not route through here, and stays allowed.)
+		if (CoopSession.blockItemUse()) {
 			return;
 		}
 

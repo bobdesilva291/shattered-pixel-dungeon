@@ -461,7 +461,7 @@ public class CrystalSpire extends Mob {
 					}
 
 					Invisibility.dispel(Dungeon.hero);
-					Dungeon.hero.spendAndNext(p.delayFactor(CrystalSpire.this));
+					Dungeon.hero.spendAndNextOutsideAction(p.delayFactor(CrystalSpire.this));
 				}
 			});
 			return false;

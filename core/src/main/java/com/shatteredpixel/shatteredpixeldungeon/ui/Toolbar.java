@@ -179,9 +179,11 @@ public class Toolbar extends Component {
 								});
 							} else {
 
-								item.execute(Dungeon.hero);
-								if (item.usesTargeting) {
-									QuickSlotButton.useTargeting(idx);
+								if (!CoopSession.blockItemUse()) {
+									item.execute(Dungeon.hero);
+									if (item.usesTargeting) {
+										QuickSlotButton.useTargeting(idx);
+									}
 								}
 							}
 							super.onSelect(idx, alt);
@@ -502,7 +504,7 @@ public class Toolbar extends Component {
 								public void onSelect(int idx, boolean alt) {
 									super.onSelect(idx, alt);
 									Item item = items.get(idx);
-									if (alt && item.defaultAction() != null) {
+									if (alt && item.defaultAction() != null && !CoopSession.blockItemUse()) {
 										item.execute(Dungeon.hero);
 									} else {
 										InventoryPane.clearTargetingSlot();

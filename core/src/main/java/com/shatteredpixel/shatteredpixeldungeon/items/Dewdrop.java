@@ -74,7 +74,7 @@ public class Dewdrop extends Item {
 		}
 		
 		Sample.INSTANCE.play( Assets.Sounds.DEWDROP );
-		hero.spendAndNext( pickupDelay() );
+		hero.spendAndNextOutsideAction( pickupDelay() );
 		
 		return true;
 	}

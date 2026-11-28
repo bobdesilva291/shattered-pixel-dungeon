@@ -25,6 +25,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent;
 import com.shatteredpixel.shatteredpixeldungeon.items.armor.ClassArmor;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.mechanics.Ballistica;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.CellSelector;
@@ -38,6 +39,12 @@ public abstract class ArmorAbility implements Bundlable {
 	protected float baseChargeUse = 35;
 
 	public void use( ClassArmor armor, Hero hero ){
+		//multiplayer fork: abilities execute on the render thread
+		//and charge time outside the actor step structure; blocked
+		//in online sessions (see CoopSession.blockAbilityUse)
+		if (CoopSession.blockAbilityUse()){
+			return;
+		}
 		if (targetingPrompt() == null){
 			activate(armor, hero, hero.pos);
 		} else {

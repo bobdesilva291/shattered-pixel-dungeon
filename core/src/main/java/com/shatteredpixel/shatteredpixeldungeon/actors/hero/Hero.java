@@ -850,6 +850,24 @@ public class Hero extends Char {
 		spend( time );
 		next();
 	}
+
+	//multiplayer fork (phase 3): some time charges do not come from
+	//the hero's own action steps. Item pickup code charges him from
+	//inside his arrival step, a sheep or mimic charges him from its
+	//interact, a boss's delayed blast charges him from an animation
+	//callback. Vanilla pays all of these with spendAndNext, which
+	//also releases the scheduler mid-flow. In an online session
+	//that release is the session's business (its step gates and
+	//completion paths perform it at step boundaries), so only the
+	//time is charged here; the amount and the payer are exactly
+	//vanilla's. Outside a session this is precisely spendAndNext.
+	public void spendAndNextOutsideAction( float time ) {
+		if (CoopSession.active) {
+			spend( time );
+		} else {
+			spendAndNext( time );
+		}
+	}
 	
 	@Override
 	public boolean act() {
@@ -929,7 +947,18 @@ public class Hero extends Char {
 					//spent its time inside the feed and leaves
 					//curAction null, so it takes the normal tail.)
 					if (curAction != null) {
-						return actCurrentAction();
+						boolean result = actCurrentAction();
+						if (curAction == null) {
+							//the fed action completed within this
+							//one call (e.g. picking up an item the
+							//hero was already standing on): release
+							//here, the way the in-flight tail does,
+							//because outside-action charges no
+							//longer release the scheduler
+							//themselves in a session
+							next();
+						}
+						return result;
 					}
 				} else {
 					ready();
@@ -1268,7 +1297,16 @@ public class Hero extends Char {
 				} else {
 
 					if (waitOrPickup) {
-						spendAndNextConstant(TIME_TO_REST);
+						//multiplayer fork: the failed pickup's time
+						//follows the same rule as the pickup charge
+						//itself (see spendAndNextOutsideAction): in
+						//a session it is charged without releasing
+						//the scheduler mid-action
+						if (CoopSession.active) {
+							spendConstant(TIME_TO_REST);
+						} else {
+							spendAndNextConstant(TIME_TO_REST);
+						}
 					}
 
 					//allow the hero to move between levels even if they can't collect the item

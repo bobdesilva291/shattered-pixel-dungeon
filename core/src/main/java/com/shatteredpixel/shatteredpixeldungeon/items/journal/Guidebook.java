@@ -63,7 +63,7 @@ public class Guidebook extends Item {
 		}
 		GameScene.flashForDocument(Document.ADVENTURERS_GUIDE, Document.GUIDE_INTRO);
 		Sample.INSTANCE.play( Assets.Sounds.ITEM );
-		hero.spendAndNext( pickupDelay() );
+		hero.spendAndNextOutsideAction( pickupDelay() );
 		return true;
 	}
 

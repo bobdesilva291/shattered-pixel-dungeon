@@ -64,7 +64,7 @@ public abstract class DocumentPage extends Item {
 		}
 		document().findPage(page);
 		Sample.INSTANCE.play( Assets.Sounds.ITEM );
-		hero.spendAndNext( pickupDelay() );
+		hero.spendAndNextOutsideAction( pickupDelay() );
 		return true;
 	}
 

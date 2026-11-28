@@ -517,7 +517,7 @@ public class TimekeepersHourglass extends Artifact {
 				else
 					GLog.i( Messages.get(this, "levelup") );
 				GameScene.pickUp(this, pos);
-				hero.spendAndNext(pickupDelay());
+				hero.spendAndNextOutsideAction(pickupDelay());
 				return true;
 			} else {
 				GLog.w( Messages.get(this, "no_hourglass") );

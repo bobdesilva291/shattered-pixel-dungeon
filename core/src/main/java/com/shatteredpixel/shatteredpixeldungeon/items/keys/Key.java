@@ -58,7 +58,7 @@ public abstract class Key extends Item {
 		WndJournal.last_index = 0;
 		Notes.add(this);
 		Sample.INSTANCE.play( Assets.Sounds.ITEM );
-		hero.spendAndNext( pickupDelay() );
+		hero.spendAndNextOutsideAction( pickupDelay() );
 		GameScene.updateKeyDisplay();
 
 		if (hero.buff(SkeletonKey.KeyReplacementTracker.class) != null){

@@ -167,7 +167,7 @@ public class Mimic extends Mob {
 		} else {
 			sprite.idle();
 			alignment = Alignment.ENEMY;
-			Dungeon.hero.spendAndNext(1f);
+			Dungeon.hero.spendAndNextOutsideAction(1f);
 			return true;
 		}
 	}
@@ -177,7 +177,7 @@ public class Mimic extends Mob {
 		super.onAttackComplete();
 		if (alignment == Alignment.NEUTRAL){
 			alignment = Alignment.ENEMY;
-			Dungeon.hero.spendAndNext(1f);
+			Dungeon.hero.spendAndNextOutsideAction(1f);
 			enemySeen = true;
 		}
 	}

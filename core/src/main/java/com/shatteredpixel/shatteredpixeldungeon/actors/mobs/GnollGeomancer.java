@@ -257,7 +257,7 @@ public class GnollGeomancer extends Mob {
 
 					Sample.INSTANCE.play(Assets.Sounds.MINE, 1f, Random.Float(0.85f, 1.15f));
 					Invisibility.dispel(Dungeon.hero);
-					Dungeon.hero.spendAndNext(p.delayFactor(GnollGeomancer.this));
+					Dungeon.hero.spendAndNextOutsideAction(p.delayFactor(GnollGeomancer.this));
 				}
 			});
 

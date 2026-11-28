@@ -507,7 +507,7 @@ public class DriedRose extends Artifact {
 				return false;
 			} if ( rose.level() >= rose.levelCap ){
 				GLog.i( Messages.get(this, "no_room") );
-				hero.spendAndNext(pickupDelay());
+				hero.spendAndNextOutsideAction(pickupDelay());
 				return true;
 			} else {
 
@@ -520,7 +520,7 @@ public class DriedRose extends Artifact {
 
 				Sample.INSTANCE.play( Assets.Sounds.DEWDROP );
 				GameScene.pickUp(this, pos);
-				hero.spendAndNext(pickupDelay());
+				hero.spendAndNextOutsideAction(pickupDelay());
 				return true;
 
 			}

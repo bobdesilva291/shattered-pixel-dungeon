@@ -24,6 +24,7 @@ package com.shatteredpixel.shatteredpixeldungeon.ui;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.SPDAction;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.PixelScene;
 import com.watabou.input.GameAction;
 import com.watabou.noosa.BitmapText;
@@ -147,6 +148,9 @@ public class ActionIndicator extends Tag {
 	protected void onClick() {
 		super.onClick();
 		if (action != null && Dungeon.hero.ready) {
+			//multiplayer fork: activated abilities execute outside
+			//the actor step structure; blocked in online sessions
+			if (CoopSession.blockAbilityUse()) return;
 			action.doAction();
 		}
 	}
