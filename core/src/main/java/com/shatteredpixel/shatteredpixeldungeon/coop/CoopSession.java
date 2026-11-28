@@ -781,19 +781,26 @@ public class CoopSession {
 		return o;
 	}
 
-	//the both-must-queue gate, run in-sim at a character's input
-	//point (coop24, Micah's rule): time may flow for a character
-	//only while BOTH players have an action queued or in flight.
-	//The partner counts as having work with a slotted order or an
+	//the both-must-queue gate (coop24, Micah's rule; extended to
+	//every step in coop25): time may flow for a character only
+	//while BOTH players have an action queued or in flight. The
+	//partner counts as having work with a slotted order or an
 	//action in flight (the engine's own state: Hero.curAction,
 	//the ally's order fields), and a partner that is dead or gone
 	//always counts: there is nothing to wait for on its behalf.
-	//Both facts are read here, on the actor thread, at the moment
-	//the decision is acted on. A gate that fails parks the
-	//character, which sleeps the actor thread: that sleep IS the
-	//pause the rule wants, and the partner's next input wakes it
-	//(wakeParty) to re-evaluate here.
-	private static boolean partnerHasWork(boolean heroSide) {
+	//The gate is consulted in-sim at every decision point: at a
+	//character's input point (may I start my queued action?) and
+	//at every step boundary of an action already in flight (may
+	//I take my next step?). The second consultation is the one
+	//that makes a 5-step walk and a 7-step walk queued together
+	//advance together: when the shorter commitment runs out, the
+	//longer action SUSPENDS at its next step boundary, parked
+	//with the action kept, until the partner queues again. A
+	//gate that fails parks the character, which sleeps the actor
+	//thread: that sleep IS the pause the rule wants, and the
+	//partner's next input wakes it (wakeParty) to re-evaluate
+	//here.
+	public static boolean partnerHasWork(boolean heroSide) {
 		synchronized (queueLock) {
 			if (heroSide ? slotAlly != null : slotHero != null) return true;
 		}

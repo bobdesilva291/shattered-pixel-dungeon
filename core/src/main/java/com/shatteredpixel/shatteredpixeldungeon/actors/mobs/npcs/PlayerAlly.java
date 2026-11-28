@@ -360,6 +360,21 @@ public class PlayerAlly extends DirectableAlly {
 			return true;
 		}
 
+		//multiplayer fork (coop25): the step gate, the hero's
+		//mirror. With an order in flight this act() call would
+		//execute its next step; with none, it would feed or park
+		//below. Either way, if the hero has nothing queued or in
+		//flight, time must pause: park here, order fields kept,
+		//so an in-flight order suspends at its step boundary and
+		//resumes when the hero queues again.
+		if (CoopSession.active && !CoopSession.partnerHasWork(false)) {
+			awaitingInput = true;
+			if (CoopSession.isGuest() && sprite != null) {
+				Camera.main.panFollow(sprite, 5f);
+			}
+			return false;
+		}
+
 		//multiplayer fork (phase 3): in an online session this
 		//character is fed by player 2's queue at the same point local
 		//play parks it for input, so the order sections run in a

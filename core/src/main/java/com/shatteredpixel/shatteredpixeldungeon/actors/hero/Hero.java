@@ -963,6 +963,20 @@ public class Hero extends Char {
 
 				actResult = false;
 
+			} else if (CoopSession.active && !CoopSession.partnerHasWork( true )) {
+
+				//multiplayer fork (coop25): the step gate. The
+				//partner has nothing queued or in flight, so this
+				//action suspends at its step boundary: park with
+				//curAction kept, exactly where the walk/attack
+				//resumes when the partner queues again (their
+				//input wakes us via the session's wakeParty).
+				//Without this, an action in flight ran to
+				//completion no matter how short the partner's own
+				//commitment was, so a 5-step and a 7-step walk
+				//queued together both finished.
+				actResult = false;
+
 			} else {
 
 				actResult = actCurrentAction();
