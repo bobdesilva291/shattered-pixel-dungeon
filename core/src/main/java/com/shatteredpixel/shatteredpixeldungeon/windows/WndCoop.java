@@ -127,8 +127,8 @@ public class WndCoop extends WndOptions {
 		}
 
 		@Override
-		public void onDesync(long round) {
-			showMessage("Desync detected in round " + round + ".\n\n" +
+		public void onDesync(long check) {
+			showMessage("Desync detected at checkpoint " + check + ".\n\n" +
 					"The two games have diverged and no longer match.");
 		}
 

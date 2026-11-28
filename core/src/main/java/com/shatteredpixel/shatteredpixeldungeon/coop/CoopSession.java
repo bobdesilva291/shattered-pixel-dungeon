@@ -24,8 +24,14 @@ package com.shatteredpixel.shatteredpixeldungeon.coop;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.GamesInProgress;
 import com.shatteredpixel.shatteredpixeldungeon.ShatteredPixelDungeon;
+import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
+import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroAction;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+import com.shatteredpixel.shatteredpixeldungeon.levels.Level;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.InterlevelScene;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.PlayerAllySprite;
@@ -36,24 +42,43 @@ import com.watabou.utils.Callback;
 import com.watabou.utils.Random;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.function.Consumer;
 
 //multiplayer fork (phase 3): an online co-op session over the relay,
 //using input lockstep. Both clients run the full simulation; only
 //player inputs cross the network.
 //
-//Play runs in rounds, continuously. Each player queues orders for
-//their own character (the hero on the host, player 2's character on
-//the guest) whenever they like; the host holds the authoritative
-//standing queues, and whenever no round is running and both queues
-//are non-empty it snapshots them into a round broadcast. Both
-//clients execute the snapshot in lockstep until one side runs dry,
-//then time pauses until both queues are non-empty again. An
-//interrupt for either character (damage, an attack whiff, a newly
-//seen enemy) zeroes both queues and halts the round. At each round
-//end both clients hash the settled state and cross-check for
-//desyncs.
+//There is no driver thread: the game's own Actor system is the
+//scheduler. Each character, at its in-sim input point (where local
+//play would park it for input), feeds from its queue instead: the
+//hero from player 1's queue in Hero.act(), player 2's character
+//from its queue in PlayerAlly.act(). One order is consumed per
+//input point and executed by the game's own action code, one step
+//per turn, so both players advance simultaneously, interleaved
+//with enemies by accumulated time, at their real speeds.
+//
+//A character whose queue is empty parks, exactly like a local
+//player who hasn't clicked yet, and a parked character freezes the
+//whole actor thread: time stops for everyone until both queues
+//have orders again. A park is a freeze point. The first park of a
+//freeze episode runs a checkpoint (both clients hash the state and
+//cross-check for desyncs), and the host uses the freeze to merge
+//the players' appends into the live queues and broadcast them;
+//when the broadcast leaves both queues non-empty, the parked
+//character is released and play resumes.
+//
+//Appends never touch the live queues directly. The host keeps a
+//pending buffer of appends (its own inputs directly, the guest's
+//via qadd messages) and merges them only at freeze points, so the
+//live queues change only at identical logical points on both
+//clients (in-sim consumption, in-sim interrupt zeroing, and the
+//freeze broadcast). An interrupt for either character (damage, an
+//attack whiff, a newly seen enemy) zeroes both live queues and the
+//host's pending buffer, in-sim, identically on both clients.
 //Entirely inert when no session is active.
 public class CoopSession {
 
@@ -63,7 +88,7 @@ public class CoopSession {
 	public interface Listener {
 		void onPeerJoined();
 		void onPeerLeft();
-		void onDesync(long round);
+		void onDesync(long check);
 		void onError(String error);
 	}
 
@@ -134,7 +159,15 @@ public class CoopSession {
 		//the run is live
 		Random.seedBase(Dungeon.seed);
 
-		startExecutorOnce();
+		if (role == Role.GUEST) {
+			//the guest's view belongs to player 2's character: fog and
+			//camera follow it (Dungeon.viewer keys off the control
+			//flag). Control is never toggled by input in a session, so
+			//set it once here; setControlled is idempotent, and the
+			//hero's feed branch in Hero.act() runs before the phase 2
+			//hold branch, so this cannot stall the hero's turns.
+			PlayerAlly.setControlled(true);
+		}
 
 		if (role == Role.HOST && !started && guestPresent) {
 			sendStart();
@@ -391,96 +424,98 @@ public class CoopSession {
 			}
 			case "qadd": {
 				//host only: the guest appends one order to player 2's
-				//standing queue. The host's queues are authoritative;
-				//the guest never applies its own input locally.
+				//pending buffer. Appends merge into the live queues
+				//only at freeze points, never mid-flow.
 				if (role != Role.HOST) return;
 				Order o = decodeOrder(jsonStr(line, "order"));
 				if (o == null) return;
 				synchronized (queueLock) {
-					allyQueue.add(o);
+					pendingAllyQueue.add(o);
+					recomputePendingTicksLocked();
 				}
 				broadcastQueueInfo();
-				maybeStartRun();
+				//if the game is frozen, this append may be the one
+				//that unfreezes it: merge and broadcast right away
+				hostMergeAndMaybeRelease();
 				break;
 			}
 			case "qclear": {
-				//host only: the guest empties player 2's standing queue
+				//host only: the guest empties its pending appends.
+				//Live queues belong to the running simulation and are
+				//never cleared from outside it.
 				if (role != Role.HOST) return;
 				synchronized (queueLock) {
-					allyQueue.clear();
+					pendingAllyQueue.clear();
+					recomputePendingTicksLocked();
 				}
 				broadcastQueueInfo();
 				break;
 			}
 			case "queueInfo": {
-				//guest only: the host's authoritative standing queue
-				//sizes, for the queue display. The host reads its own
-				//queues directly and never receives this.
+				//guest only: the host's pending-append tick totals,
+				//so the guest's readout can include appends that
+				//haven't merged yet, matching the host's own readout
 				if (role != Role.GUEST) return;
-				int hero = jsonInt(line, "hero", -1);
-				int ally = jsonInt(line, "ally", -1);
+				float hero = jsonFloat(line, "heroPending", -1);
+				float ally = jsonFloat(line, "allyPending", -1);
 				if (hero < 0 || ally < 0) return;
 				synchronized (queueLock) {
-					guestHeroCount = hero;
-					guestAllyCount = ally;
+					guestHeroPendingTicks = hero;
+					guestAllyPendingTicks = ally;
 				}
 				break;
 			}
-			case "round": {
-				//guest only: a snapshot of both standing queues, from
-				//the host. The guest executes exactly this and nothing
-				//else, which is what keeps the two clients in lockstep.
+			case "queues": {
+				//guest only: the live queues as merged by the host at
+				//a freeze point. Buffered on receipt, and applied
+				//only at our own freeze point (or immediately if we
+				//are already frozen there), which is the same logical
+				//point the host broadcast from. Applying it mid-flow
+				//could skip a park the host's checkpoint expects.
 				if (role != Role.GUEST) return;
-				long n = jsonLong(line, "round", -1);
-				if (n <= 0) return;
 				ArrayList<Order> heroOrders = parseOrders(line, "hero");
 				ArrayList<Order> allyOrders = parseOrders(line, "ally");
 				synchronized (queueLock) {
-					if (roundActive) return;
-					roundNumber = n;
-					roundHeroQueue.clear();
-					roundHeroQueue.addAll(heroOrders);
-					roundAllyQueue.clear();
-					roundAllyQueue.addAll(allyOrders);
-					//a fresh round starts clean: a stale interrupt flag
-					//from between rounds must not kill it
-					interruptPending = false;
-					roundActive = true;
-					queueLock.notifyAll();
+					bufferedHeroQueue = heroOrders;
+					bufferedAllyQueue = allyOrders;
 				}
+				guestApplyBufferedAndMaybeRelease();
 				break;
 			}
-			case "roundHash": {
+			case "checkHash": {
 				if (role != Role.HOST) return;
-				long n = jsonLong(line, "round", -1);
+				long n = jsonLong(line, "check", -1);
 				String hash = jsonStr(line, "hash");
 				if (n <= 0 || hash == null) return;
-				boolean resolveNow;
 				synchronized (queueLock) {
-					remoteHashRound = n;
-					remoteRoundHash = hash;
-					resolveNow = hashPendingRound == n
-							&& localRoundHash != null && !hashResolved;
+					remoteCheckNum = n;
+					remoteCheckHash = hash;
 				}
-				if (resolveNow) resolveRoundHash(n);
+				resolveCheck(n);
 				break;
 			}
-			case "roundOk": {
+			case "checkOk": {
 				if (role != Role.GUEST) return;
-				long n = jsonLong(line, "round", -1);
+				long n = jsonLong(line, "check", -1);
+				if (n <= 0) return;
 				synchronized (queueLock) {
-					if (hashPendingRound == n) hashResolved = true;
+					//recorded even if it beat our own park here: the
+					//checkpoint arms already-confirmed in that case
+					lastCheckOk = n;
+					if (hashPendingCheck == n) checkResolved = true;
 				}
 				break;
 			}
 			case "desync": {
 				if (role != Role.GUEST) return;
-				long round = jsonLong(line, "round", -1);
+				long n = jsonLong(line, "check", -1);
+				if (n <= 0) return;
 				synchronized (queueLock) {
-					if (hashPendingRound == round) hashResolved = true;
+					lastDesyncCheck = n;
+					if (hashPendingCheck == n) checkResolved = true;
 				}
-				GLog.w("Desync in round " + round + ": the two games have diverged!");
-				fireListenerDesync(round);
+				GLog.w("Desync at checkpoint " + n + ": the two games have diverged!");
+				fireListenerDesync(n);
 				break;
 			}
 			case "allyClass": {
@@ -536,7 +571,7 @@ public class CoopSession {
 	}
 
 	//***
-	// Queues and rounds
+	// Queues
 	//***
 
 	//one queued order for a character. Whose character it belongs to
@@ -554,62 +589,72 @@ public class CoopSession {
 
 	private static final Object queueLock = new Object();
 
-	//the authoritative standing queues, held by the host: the hero's
-	//(player 1's) and player 2's character's. The guest sends its
-	//appends to the host and holds no standing orders of its own,
-	//only the sizes from the host's queueInfo broadcasts
-	//(guestHeroCount/guestAllyCount). Execution only ever consumes
-	//snapshots of these queues, broadcast by the host as a round, so
-	//appends that arrive mid-round land here and wait for the next
-	//round untouched.
-	private static final ArrayList<Order> heroQueue = new ArrayList<>();
-	private static final ArrayList<Order> allyQueue = new ArrayList<>();
-	private static int guestHeroCount = 0;
-	private static int guestAllyCount = 0;
+	//the live queues, identical on both clients. They are consumed
+	//only at the characters' in-sim input points, zeroed only by
+	//in-sim interrupts, and replaced only by the host's freeze
+	//broadcasts (applied at freeze points), so both clients always
+	//feed from the same orders at the same logical points.
+	private static final ArrayList<Order> liveHeroQueue = new ArrayList<>();
+	private static final ArrayList<Order> liveAllyQueue = new ArrayList<>();
 
-	//set by the simulation's interrupt mechanics (see noteInterrupt):
-	//an interrupt for either character ends the round and zeroes
-	//both queues
-	private static boolean interruptPending = false;
+	//host only: appends that haven't merged yet. The host's own
+	//inputs land here directly; the guest's arrive as qadd messages.
+	//They merge into the live queues only while frozen.
+	private static final ArrayList<Order> pendingHeroQueue = new ArrayList<>();
+	private static final ArrayList<Order> pendingAllyQueue = new ArrayList<>();
+	//the host's tick totals for the pending buffers, recomputed on
+	//every mutation and carried to the guest by queueInfo
+	private static float hostHeroPendingTicks = 0;
+	private static float hostAllyPendingTicks = 0;
 
-	//the round in flight: the snapshot being executed, consumed by
-	//the executor. Whatever is left when the round ends normally goes
-	//back into the host's standing queues, ahead of anything appended
-	//while the round ran.
-	private static boolean roundActive = false;
-	private static long roundNumber = 0;
-	private static final ArrayList<Order> roundHeroQueue = new ArrayList<>();
-	private static final ArrayList<Order> roundAllyQueue = new ArrayList<>();
+	//guest only: pending tick totals from the host's queueInfo, and
+	//the latest queues broadcast, buffered until a freeze point
+	private static float guestHeroPendingTicks = 0;
+	private static float guestAllyPendingTicks = 0;
+	private static ArrayList<Order> bufferedHeroQueue = null;
+	private static ArrayList<Order> bufferedAllyQueue = null;
 
-	private static boolean executorStarted = false;
+	//true while the simulation is halted at a freeze point
+	private static boolean frozen = false;
 
-	//round-end hash confirmation: both sides hash the settled state,
-	//the guest sends its hash to the host, and the host answers
-	//roundOk or desync. The watchdog flags a confirmation that never
-	//arrives, so silence can't pass for sync.
-	private static long hashPendingRound = -1;
-	private static String localRoundHash = null;
-	private static long remoteHashRound = -1;
-	private static String remoteRoundHash = null;
-	private static boolean hashResolved = true;
+	//checkpoint confirmation, one per freeze episode: both sides
+	//hash the frozen state, the guest sends its hash to the host,
+	//and the host answers checkOk or desync. The watchdog flags a
+	//confirmation that never arrives, so silence can't pass for sync.
+	private static long checkpointCounter = 0;
+	private static long hashPendingCheck = -1;
+	private static String localCheckHash = null;
+	private static long remoteCheckNum = -1;
+	private static String remoteCheckHash = null;
+	private static boolean checkResolved = true;
+	private static boolean desyncWarned = false;
+	//guest only: confirmations that arrived before our own park
+	//armed the checkpoint they belong to
+	private static long lastCheckOk = -1;
+	private static long lastDesyncCheck = -1;
 
 	private static void resetQueueState() {
 		synchronized (queueLock) {
-			heroQueue.clear();
-			allyQueue.clear();
-			roundHeroQueue.clear();
-			roundAllyQueue.clear();
-			guestHeroCount = 0;
-			guestAllyCount = 0;
-			interruptPending = false;
-			roundActive = false;
-			roundNumber = 0;
-			hashPendingRound = -1;
-			localRoundHash = null;
-			remoteHashRound = -1;
-			remoteRoundHash = null;
-			hashResolved = true;
-			queueLock.notifyAll();
+			liveHeroQueue.clear();
+			liveAllyQueue.clear();
+			pendingHeroQueue.clear();
+			pendingAllyQueue.clear();
+			hostHeroPendingTicks = 0;
+			hostAllyPendingTicks = 0;
+			guestHeroPendingTicks = 0;
+			guestAllyPendingTicks = 0;
+			bufferedHeroQueue = null;
+			bufferedAllyQueue = null;
+			frozen = false;
+			checkpointCounter = 0;
+			hashPendingCheck = -1;
+			localCheckHash = null;
+			remoteCheckNum = -1;
+			remoteCheckHash = null;
+			checkResolved = true;
+			desyncWarned = false;
+			lastCheckOk = -1;
+			lastDesyncCheck = -1;
 		}
 	}
 
@@ -617,69 +662,78 @@ public class CoopSession {
 	// Queue state, for the GameScene co-op controls
 	//***
 
-	//the local player's standing queue size, as known locally: the
-	//host reads its authoritative hero queue, the guest reads the
-	//ally count from the host's latest queueInfo. During a round
-	//these are the standing (next-round) sizes; the snapshot being
-	//executed is not counted.
-	public static int localQueueSize() {
+	//total queued time for the local player's character, in ticks:
+	//in-flight action remainder + live queue + pending appends.
+	//Exact float time (a hasted step is a third of a tick, and so
+	//on); the UI formats it to two decimals.
+	public static float localTicks() {
+		return totalTicks(role != Role.GUEST);
+	}
+
+	public static float partnerTicks() {
+		return totalTicks(role == Role.GUEST);
+	}
+
+	private static float totalTicks(boolean heroSide) {
+		float pending;
 		synchronized (queueLock) {
-			return role == Role.HOST ? heroQueue.size() : guestAllyCount;
+			pending = role == Role.HOST
+					? (heroSide ? hostHeroPendingTicks : hostAllyPendingTicks)
+					: (heroSide ? guestHeroPendingTicks : guestAllyPendingTicks);
+		}
+		return simTicks(heroSide) + pending;
+	}
+
+	//the local player's not-yet-merged appends, in ticks: what the
+	//clear (X) button can still take back
+	public static float localPendingTicks() {
+		synchronized (queueLock) {
+			return role == Role.HOST ? hostHeroPendingTicks : guestAllyPendingTicks;
 		}
 	}
 
-	public static int partnerQueueSize() {
+	public static boolean isFrozen() {
 		synchronized (queueLock) {
-			return role == Role.HOST ? allyQueue.size() : guestHeroCount;
-		}
-	}
-
-	public static boolean isRoundActive() {
-		synchronized (queueLock) {
-			return roundActive;
-		}
-	}
-
-	public static long roundNumber() {
-		synchronized (queueLock) {
-			return roundNumber;
+			return frozen;
 		}
 	}
 
 	//***
-	// Building queues, and starting rounds automatically
+	// Building queues: appends go to the host's pending buffer
 	//***
 
-	//input from the local player, for their own character (the hero on
-	//the host, player 2's character on the guest). Never applied
-	//directly: it is appended to the host's standing queue for that
-	//character. Accepted at any time; appends that arrive while a
-	//round runs land in the standing queues and simply wait for the
-	//next round, they never touch the snapshot in flight.
+	//input from the local player, for their own character (the hero
+	//on the host, player 2's character on the guest). Never applied
+	//directly and never touches a live queue: it becomes a pending
+	//append on the host, which merges at the next freeze point (or
+	//right away, if the game is already frozen).
 	public static void submitLocalInput(String kind, int cell) {
 		if (!active) return;
 		if (role == Role.HOST) {
 			synchronized (queueLock) {
-				heroQueue.add(new Order(kind, cell));
+				pendingHeroQueue.add(new Order(kind, cell));
+				recomputePendingTicksLocked();
 			}
 			broadcastQueueInfo();
-			maybeStartRun();
+			hostMergeAndMaybeRelease();
 		} else if (role == Role.GUEST) {
-			//the guest holds no queue of its own: the host appends on
-			//receipt and its queueInfo corrects the guest's display
+			//the guest holds no queues of its own: the host appends
+			//on receipt and its queueInfo corrects the guest's
+			//display
 			netSend("{\"type\":\"qadd\",\"order\":\""
 					+ encodeOrder(new Order(kind, cell)) + "\"}");
 		}
 	}
 
-	//the clear (X) button: empties the local player's standing queue.
-	//It only ever affects standing queues, never a round in flight
-	//(and the button is disabled while one runs anyway).
+	//the clear (X) button: takes back the local player's pending
+	//appends. Live queues belong to the running simulation and are
+	//never cleared from outside it.
 	public static void clearLocalQueue() {
 		if (!active) return;
 		if (role == Role.HOST) {
 			synchronized (queueLock) {
-				heroQueue.clear();
+				pendingHeroQueue.clear();
+				recomputePendingTicksLocked();
 			}
 			broadcastQueueInfo();
 		} else if (role == Role.GUEST) {
@@ -687,58 +741,237 @@ public class CoopSession {
 		}
 	}
 
-	//host only: tell the guest both standing queue sizes after any
-	//change, so both clients display the same counts
+	//host only: tell the guest both pending tick totals after any
+	//change, so both clients display the same numbers
 	private static void broadcastQueueInfo() {
 		if (!active || role != Role.HOST) return;
-		int hero, ally;
+		float hero, ally;
 		synchronized (queueLock) {
-			hero = heroQueue.size();
-			ally = allyQueue.size();
+			hero = hostHeroPendingTicks;
+			ally = hostAllyPendingTicks;
 		}
-		netSend("{\"type\":\"queueInfo\",\"hero\":" + hero
-				+ ",\"ally\":" + ally + "}");
+		netSend("{\"type\":\"queueInfo\",\"heroPending\":\"" + fmt2(hero)
+				+ "\",\"allyPending\":\"" + fmt2(ally) + "\"}");
 	}
 
-	//host only: if no round is running and both standing queues are
-	//non-empty, snapshot them into a round broadcast and start
-	//executing it. The snapshot is deducted from the standing queues,
-	//so they restart empty and rebuild from new appends while the
-	//round runs. Called after every queue mutation and at every
-	//round end; the guest never starts a round locally.
-	private static void maybeStartRun() {
-		String msg = null;
-		boolean changed = false;
+	//***
+	// Feeding: the characters' in-sim input points
+	//***
+
+	private static Order pollLive(boolean heroSide) {
 		synchronized (queueLock) {
-			if (!active || role != Role.HOST || roundActive) return;
-			if (interruptPending) {
-				//an interrupt landed between rounds: the queues the
-				//players were building describe a world that has
-				//already changed, so they are wiped, not run
-				heroQueue.clear();
-				allyQueue.clear();
-				interruptPending = false;
-				changed = true;
-			} else if (!heroQueue.isEmpty() && !allyQueue.isEmpty()) {
-				roundNumber++;
-				roundHeroQueue.clear();
-				roundHeroQueue.addAll(heroQueue);
-				roundAllyQueue.clear();
-				roundAllyQueue.addAll(allyQueue);
-				heroQueue.clear();
-				allyQueue.clear();
-				//a fresh round starts clean: no stale interrupt flag
-				interruptPending = false;
-				msg = "{\"type\":\"round\",\"round\":" + roundNumber
-						+ ",\"hero\":" + encodeOrders(roundHeroQueue)
-						+ ",\"ally\":" + encodeOrders(roundAllyQueue) + "}";
-				roundActive = true;
-				changed = true;
-				queueLock.notifyAll();
+			ArrayList<Order> q = heroSide ? liveHeroQueue : liveAllyQueue;
+			return q.isEmpty() ? null : q.remove(0);
+		}
+	}
+
+	//called on the actor thread from Hero.act()'s input point:
+	//consume the hero's next queued order, if any. A cell order is
+	//set up exactly as a tap would set it up (Hero.handle), and the
+	//caller executes one step of it in the same act() call; a wait
+	//order spends its time here via Hero.rest, exactly like the
+	//wait button. Returns false when the queue is empty (the caller
+	//then parks, freezing time). O(1): a queue poll and one vanilla
+	//input call, no I/O, no sleeps.
+	public static boolean feedHero(Hero hero) {
+		if (!active || hero == null) return false;
+		Order o = pollLive(true);
+		if (o == null) return false;
+		if ("WAIT".equals(o.kind)) {
+			hero.rest(false);
+			return true;
+		}
+		hero.handle(o.cell);
+		return true;
+	}
+
+	//called on the actor thread from PlayerAlly.act()'s input point:
+	//consume player 2's next queued order into the ally's order
+	//fields, exactly as a tap would (handleCell/queueWait); the
+	//caller then executes one step of it. False when the queue is
+	//empty. Same O(1) contract as feedHero.
+	public static boolean feedAlly(PlayerAlly ally) {
+		if (!active || ally == null) return false;
+		Order o = pollLive(false);
+		if (o == null) return false;
+		if ("WAIT".equals(o.kind)) {
+			ally.queueWait();
+			return true;
+		}
+		return ally.handleCell(o.cell);
+	}
+
+	//***
+	// Freezes and checkpoints
+	//***
+
+	//called on the actor thread when a session character parks for
+	//input with an empty queue: the simulation is now frozen at an
+	//identical logical state on both clients. The first park of a
+	//freeze episode runs the checkpoint; then the host merges its
+	//pending appends and broadcasts the live queues, and the guest
+	//applies any buffered broadcast. Either way, if both queues end
+	//up non-empty the freeze is over and the parked character is
+	//released.
+	public static void onCharacterParked() {
+		if (!active) return;
+		boolean firstPark;
+		synchronized (queueLock) {
+			firstPark = !frozen;
+			frozen = true;
+		}
+		if (firstPark) {
+			beginCheckpoint();
+		}
+		if (role == Role.HOST) {
+			hostMergeAndMaybeRelease();
+		} else {
+			guestApplyBufferedAndMaybeRelease();
+		}
+	}
+
+	//host only, and only while frozen: fold the pending appends into
+	//the live queues, broadcast the result, and if both queues are
+	//non-empty end the freeze by releasing the parked character.
+	//Called at the host's own park and whenever an append arrives
+	//while frozen.
+	private static void hostMergeAndMaybeRelease() {
+		String msg;
+		boolean release;
+		synchronized (queueLock) {
+			if (!active || role != Role.HOST || !frozen) return;
+			liveHeroQueue.addAll(pendingHeroQueue);
+			liveAllyQueue.addAll(pendingAllyQueue);
+			pendingHeroQueue.clear();
+			pendingAllyQueue.clear();
+			hostHeroPendingTicks = 0;
+			hostAllyPendingTicks = 0;
+			msg = "{\"type\":\"queues\",\"hero\":" + encodeOrders(liveHeroQueue)
+					+ ",\"ally\":" + encodeOrders(liveAllyQueue) + "}";
+			release = !liveHeroQueue.isEmpty() && !liveAllyQueue.isEmpty();
+			if (release) frozen = false;
+		}
+		netSend(msg);
+		broadcastQueueInfo();
+		if (release) releaseParked();
+	}
+
+	//guest only: apply the buffered queues broadcast, if we are at a
+	//freeze point. If both queues end up non-empty, end the freeze
+	//by releasing the parked character.
+	private static void guestApplyBufferedAndMaybeRelease() {
+		boolean release;
+		synchronized (queueLock) {
+			if (!active || role != Role.GUEST || !frozen) return;
+			if (bufferedHeroQueue != null) {
+				liveHeroQueue.clear();
+				liveHeroQueue.addAll(bufferedHeroQueue);
+				liveAllyQueue.clear();
+				liveAllyQueue.addAll(bufferedAllyQueue);
+				bufferedHeroQueue = null;
+				bufferedAllyQueue = null;
+			}
+			release = !liveHeroQueue.isEmpty() && !liveAllyQueue.isEmpty();
+			if (release) frozen = false;
+		}
+		if (release) releaseParked();
+	}
+
+	//releases whichever character is parked: next() is a no-op for
+	//an actor that isn't the parked one, and for the parked one it
+	//is the only exit from the park (the render thread's update
+	//loop then wakes the actor thread, as with ordinary input)
+	private static void releaseParked() {
+		if (Dungeon.hero != null) {
+			Dungeon.hero.next();
+		}
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally != null) {
+			ally.next();
+		}
+	}
+
+	//both sides hash the frozen state once per freeze episode. The
+	//probe draw inside the hash advances the shared generator, so
+	//this must happen exactly once per episode per client, here and
+	//nowhere else.
+	private static void beginCheckpoint() {
+		String hash = CoopState.stateHashHex();
+		final long n;
+		boolean armedResolved;
+		synchronized (queueLock) {
+			n = ++checkpointCounter;
+			hashPendingCheck = n;
+			desyncWarned = false;
+			if (role == Role.HOST) {
+				localCheckHash = hash;
+				checkResolved = false;
+				armedResolved = false;
+			} else {
+				localCheckHash = null;
+				//a confirmation for this checkpoint may have beaten
+				//our own park here (the host can resolve as soon as
+				//it has both hashes, and its park can precede ours)
+				armedResolved = lastCheckOk == n || lastDesyncCheck == n;
+				checkResolved = armedResolved;
+			}
+			if (remoteCheckNum != n) {
+				remoteCheckHash = null;
 			}
 		}
-		if (changed) broadcastQueueInfo();
-		if (msg != null) netSend(msg);
+		if (role == Role.GUEST) {
+			netSend("{\"type\":\"checkHash\",\"check\":" + n
+					+ ",\"hash\":\"" + hash + "\"}");
+			if (!armedResolved) startCheckWatchdog(n);
+		} else {
+			boolean resolveNow;
+			synchronized (queueLock) {
+				resolveNow = remoteCheckNum == n && remoteCheckHash != null;
+			}
+			if (resolveNow) {
+				resolveCheck(n);
+			} else {
+				startCheckWatchdog(n);
+			}
+		}
+	}
+
+	//host only: once both sides' hashes for a checkpoint are in,
+	//compare them and tell the guest the verdict
+	private static void resolveCheck(long n) {
+		String local, remote;
+		boolean equal;
+		synchronized (queueLock) {
+			if (checkResolved || hashPendingCheck != n) return;
+			local = localCheckHash;
+			remote = remoteCheckHash;
+			if (local == null || remote == null) return;
+			equal = local.equals(remote);
+			checkResolved = true;
+			if (!equal) desyncWarned = true;
+		}
+		if (equal) {
+			netSend("{\"type\":\"checkOk\",\"check\":" + n + "}");
+		} else {
+			GLog.w("Desync at checkpoint " + n + ": the two games have diverged!");
+			netSend("{\"type\":\"desync\",\"check\":" + n + "}");
+			fireListenerDesync(n);
+		}
+	}
+
+	//if the partner's half of a checkpoint doesn't arrive in time,
+	//say so: silence here would look exactly like sync
+	private static void startCheckWatchdog(final long n) {
+		Thread t = new Thread(() -> {
+			sleep(15_000);
+			synchronized (queueLock) {
+				if (!active || checkResolved || hashPendingCheck != n) return;
+				checkResolved = true; //warn only once per checkpoint
+			}
+			GLog.w("Partner did not confirm sync for checkpoint " + n + ".");
+		}, "CoopCheckWatchdog");
+		t.setDaemon(true);
+		t.start();
 	}
 
 	//***
@@ -749,378 +982,279 @@ public class CoopSession {
 	//Hero.checkVisibleMobs, Char.hit, PlayerAlly.interruptMove and
 	//PlayerAlly.act's new-enemy branch) when an interrupt cancels
 	//either character's action: damage, an attack attempt, a newly
-	//seen enemy. Both clients' simulations
-	//fire this at the same logical point, so both end the round and
-	//zero the queues identically with no network message involved.
+	//seen enemy. Both clients' simulations fire this at the same
+	//logical point, so both zero their queues identically with no
+	//network message involved: the live queues here, and on the host
+	//the pending buffer too (the guest's pending is just qadds in
+	//flight; one landing after the host's zero is a new append in a
+	//changed world, and the freeze checkpoint will catch anything
+	//it corrupts). The interrupted character's own action is
+	//already cancelled by the game's mechanics; the other character
+	//finishes its current action, then parks at its empty queue.
 	//Runs on the actor thread: keep it brief and synchronized.
 	public static void noteInterrupt() {
 		if (!active) return;
-		boolean wiped = false;
+		boolean cleared;
 		synchronized (queueLock) {
-			if (roundActive) {
-				//the executor sees the flag at its next check and ends
-				//the round as an interrupt
-				interruptPending = true;
-			} else if (role == Role.HOST) {
-				//between rounds there is no round to stop, but the
-				//standing queues are stale the same way: wipe them now
-				wiped = !heroQueue.isEmpty() || !allyQueue.isEmpty();
-				heroQueue.clear();
-				allyQueue.clear();
-				interruptPending = false;
-			} else {
-				//guest between rounds: no local queues to wipe (the
-				//host's queueInfo corrects the display), and the flag
-				//must not survive to kill the next round
-				interruptPending = false;
-			}
-		}
-		if (wiped) broadcastQueueInfo();
-	}
-
-	private static boolean interruptSignalled() {
-		synchronized (queueLock) {
-			return interruptPending;
-		}
-	}
-
-	//***
-	// The round executor
-	//***
-
-	private static void startExecutorOnce() {
-		synchronized (queueLock) {
-			if (executorStarted) return;
-			executorStarted = true;
-		}
-		Thread t = new Thread(CoopSession::executeLoop, "CoopRoundExecutor");
-		t.setDaemon(true);
-		t.start();
-	}
-
-	//waits for rounds and executes them, for the life of the process.
-	//All state it works on is the session's static queue state, so a
-	//session can end (even mid-round) and a new one start around it.
-	private static void executeLoop() {
-		while (true) {
-			boolean go;
-			synchronized (queueLock) {
-				go = active && roundActive;
-			}
-			if (!go) {
-				sleep(25);
-				continue;
-			}
-			runRound();
-		}
-	}
-
-	//executes one round. The two snapshot queues run down in
-	//alternation, hero first, one order at a time, each driven the
-	//way a player's input would drive it. The round ends as soon as
-	//the character whose turn it is has no orders left, or as soon
-	//as an interrupt lands for either character.
-	//
-	//Note the executor cannot key whose order is next off who is
-	//parked: control (and so parking) rests with the local player's
-	//character between orders, which differs between the two clients.
-	//Alternation is the same on both, which is what keeps them in
-	//lockstep.
-	private static void runRound() {
-		boolean heroTurn = true;
-		while (true) {
-			synchronized (queueLock) {
-				if (!roundActive) return; //session ended mid-round
-			}
-			//an interrupt that landed during the previous order (or
-			//while settling) ends the round before anything else runs
-			if (interruptSignalled()) {
-				endRound(true);
-				return;
-			}
-			if (Dungeon.hero == null || Dungeon.level == null) {
-				//mid floor transition: pause until the run is live again
-				sleep(50);
-				continue;
-			}
-			if (!Dungeon.hero.isAlive()) {
-				endRound();
-				return;
-			}
-			PlayerAlly ally = PlayerAlly.findAlly();
-			if (ally != null && !ally.isAlive()) {
-				endRound();
-				return;
-			}
-
-			if (!waitForSettle()) {
-				synchronized (queueLock) {
-					if (!roundActive) return; //session ended while waiting
-				}
-				//the settle never came: abandon the round rather than
-				//drive characters from an unsettled state. The
-				//round-end hash check will flag any divergence.
-				endRound();
-				return;
-			}
-
-			synchronized (queueLock) {
-				if (!roundActive) return;
-			}
-			if (interruptSignalled()) {
-				endRound(true);
-				return;
-			}
-			if (Dungeon.hero == null || Dungeon.level == null) continue;
-			if (!Dungeon.hero.isAlive()) {
-				endRound();
-				return;
-			}
-			ally = PlayerAlly.findAlly();
-			if (ally != null && !ally.isAlive()) {
-				endRound();
-				return;
-			}
-
-			if (heroTurn) {
-				Order next = peekRoundOrder(roundHeroQueue);
-				if (next == null) {
-					endRound();
-					return;
-				}
-				applyOrder(false, next);
-				heroTurn = false;
-			} else {
-				Order next = ally == null ? null : peekRoundOrder(roundAllyQueue);
-				if (next == null) {
-					endRound();
-					return;
-				}
-				applyOrder(true, next);
-				heroTurn = true;
-			}
-		}
-	}
-
-	private static Order peekRoundOrder(ArrayList<Order> queue) {
-		synchronized (queueLock) {
-			return queue.isEmpty() ? null : queue.get(0);
-		}
-	}
-
-	//settled means the simulation is quiesced: player 2's character
-	//has no orders in flight, and the controlled character is parked
-	//awaiting input. Which character is parked depends on who is
-	//controlled: with the hero controlled the hero parks (hero.ready);
-	//with player 2's character controlled it parks (isAwaitingInput)
-	//while the hero hold-turns, and the actor thread blocks on the
-	//parked character, which is what quiesces everything else.
-	//Returns false if the round ended while waiting, or on a long
-	//timeout.
-	private static boolean waitForSettle() {
-		long deadline = System.currentTimeMillis() + 30_000;
-		while (System.currentTimeMillis() < deadline) {
-			synchronized (queueLock) {
-				if (!roundActive) return false;
-			}
-			if (Dungeon.hero == null || Dungeon.level == null) {
-				sleep(25);
-				continue;
-			}
-			PlayerAlly ally = PlayerAlly.findAlly();
-			boolean heroParked = Dungeon.hero.ready && Dungeon.hero.curAction == null;
-			boolean allyParked = ally != null && ally.isAwaitingInput();
-			boolean allyDone = ally == null || !ally.hasOrders();
-			if (allyDone && (heroParked || allyParked)) {
-				return true;
-			}
-			//release the hero's park so a still-busy ally's turns can run
-			if (heroParked && !allyDone) {
-				Dungeon.hero.next();
-			}
-			sleep(15);
-		}
-		return false;
-	}
-
-	//drives one order's character the way a player's input would:
-	//control sits with the acting character while the order runs,
-	//then returns to the local player's character
-	private static void applyOrder(boolean allyTarget, Order order) {
-		//the order leaves its round queue as it is issued; whatever is
-		//still in the round queues at a normal round end goes back to
-		//the host's standing queues (an interrupted round discards
-		//them instead)
-		synchronized (queueLock) {
-			if (allyTarget) {
-				roundAllyQueue.remove(order);
-			} else {
-				roundHeroQueue.remove(order);
-			}
-		}
-
-		PlayerAlly ally = PlayerAlly.findAlly();
-
-		PlayerAlly.setControlled(allyTarget && ally != null);
-
-		if ("CELL".equals(order.kind)) {
-			if (allyTarget) {
-				if (ally != null && ally.handleCell(order.cell)) {
-					ally.next();
-				}
-			} else {
-				if (Dungeon.hero != null && Dungeon.hero.handle(order.cell)) {
-					Dungeon.hero.next();
-				}
-			}
-		} else if ("WAIT".equals(order.kind)) {
-			if (allyTarget) {
-				if (ally != null) {
-					ally.queueWait();
-					ally.next();
-				}
-			} else {
-				if (Dungeon.hero != null) {
-					Dungeon.hero.rest(false);
-				}
-			}
-		}
-
-		long deadline = System.currentTimeMillis() + 30_000;
-		if (allyTarget) {
-			while (System.currentTimeMillis() < deadline) {
-				PlayerAlly a = PlayerAlly.findAlly();
-				if (a == null || !a.hasOrders()) break;
-				sleep(15);
-			}
-		} else {
-			while (System.currentTimeMillis() < deadline) {
-				if (Dungeon.hero == null
-						|| (Dungeon.hero.ready && Dungeon.hero.curAction == null)) break;
-				sleep(15);
-			}
-		}
-
-		//hand control back to the local player's character
-		PlayerAlly.setControlled(role == Role.GUEST);
-
-		//then wait for the whole simulation to settle before the next
-		//order or the round-end hash, so hash points are fully
-		//quiesced states on both clients
-		waitForSettle();
-	}
-
-	private static void endRound() {
-		endRound(false);
-	}
-
-	//ends the current round, and both sides hash the settled state
-	//they just reached and cross-check it. On a normal end the
-	//snapshot's unexecuted tails go back into the host's standing
-	//queues, ahead of anything appended while the round ran (they
-	//are the older orders). On an interrupted end the tails are
-	//discarded and the host's standing queues are zeroed too: after
-	//an interrupt both players re-queue from the new state. The
-	//guest holds no standing queues, so its tails simply vanish with
-	//the round; the host's queueInfo keeps its display honest.
-	private static void endRound(boolean interrupted) {
-		final long round;
-		final boolean intr;
-		synchronized (queueLock) {
-			if (!roundActive) return;
-			roundActive = false;
-			round = roundNumber;
-			//an interrupt that landed while this end was being
-			//reached counts too, whichever path got here first
-			intr = interrupted || interruptPending;
-			interruptPending = false;
+			cleared = !liveHeroQueue.isEmpty() || !liveAllyQueue.isEmpty();
+			liveHeroQueue.clear();
+			liveAllyQueue.clear();
 			if (role == Role.HOST) {
-				if (intr) {
-					heroQueue.clear();
-					allyQueue.clear();
-				} else {
-					heroQueue.addAll(0, roundHeroQueue);
-					allyQueue.addAll(0, roundAllyQueue);
+				cleared = cleared || !pendingHeroQueue.isEmpty() || !pendingAllyQueue.isEmpty();
+				pendingHeroQueue.clear();
+				pendingAllyQueue.clear();
+				hostHeroPendingTicks = 0;
+				hostAllyPendingTicks = 0;
+			} else {
+				//a queues broadcast sent before the interrupt must
+				//not resurrect what was just zeroed when applied
+				bufferedHeroQueue = null;
+				bufferedAllyQueue = null;
+			}
+		}
+		if (cleared) {
+			GLog.w("Interrupted: both queues cleared.");
+			if (role == Role.HOST) broadcastQueueInfo();
+		}
+	}
+
+	//***
+	// Tick accounting, for the queue readout
+	//***
+
+	//in-flight action remainder + live queue cost for one character,
+	//computed from the current simulation state. Both clients hold
+	//identical state and run this same code, so both readouts agree,
+	//up to the in-flight estimates noted inline.
+	private static float simTicks(boolean heroSide) {
+		if (Dungeon.level == null) return 0;
+		ArrayList<Order> queue;
+		synchronized (queueLock) {
+			queue = new ArrayList<>(heroSide ? liveHeroQueue : liveAllyQueue);
+		}
+		Char ch;
+		int from;
+		float total = 0;
+		if (heroSide) {
+			Hero hero = Dungeon.hero;
+			if (hero == null || !hero.isAlive()) return 0;
+			ch = hero;
+			from = hero.pos;
+			if (hero.curAction instanceof HeroAction.Move) {
+				int dst = ((HeroAction.Move) hero.curAction).dst;
+				total += cellCost(hero, from, dst);
+				from = dst;
+			} else if (hero.curAction instanceof HeroAction.Attack) {
+				Char target = ((HeroAction.Attack) hero.curAction).target;
+				if (target != null) {
+					total += cellCost(hero, from, target.pos);
+					from = target.pos;
+				}
+			} else if (hero.curAction != null) {
+				//any other action (pickup, unlock, interact, ...):
+				//a flat one-tick estimate, chained from its target
+				total += Actor.TICK;
+				int dst = ((HeroAction) hero.curAction).dst;
+				if (dst >= 0) from = dst;
+			}
+		} else {
+			PlayerAlly ally = PlayerAlly.findAlly();
+			if (ally == null || !ally.isAlive()) return 0;
+			ch = ally;
+			from = ally.pos;
+			if (ally.waitIsQueued()) {
+				total += Actor.TICK;
+			} else {
+				int target = ally.inFlightTargetCell();
+				if (target >= 0) {
+					total += cellCost(ally, from, target);
+					from = target;
 				}
 			}
-			roundHeroQueue.clear();
-			roundAllyQueue.clear();
-			//arm this round's hash confirmation, keeping a guest hash
-			//that arrived before our own round end got here
-			hashPendingRound = round;
-			localRoundHash = null;
-			if (remoteHashRound != round) {
-				remoteRoundHash = null;
-			}
-			hashResolved = false;
 		}
-		if (intr) {
-			GLog.w("Interrupted: both queues cleared.");
-		}
-		if (role == Role.HOST) {
-			broadcastQueueInfo();
-		}
-
-		//the probe draw inside the hash advances the shared
-		//generator, so this must happen exactly once per round per
-		//client, here and nowhere else
-		String hash = CoopState.stateHashHex();
-		if (role == Role.GUEST) {
-			netSend("{\"type\":\"roundHash\",\"round\":" + round
-					+ ",\"hash\":\"" + hash + "\"}");
-			startHashWatchdog(round);
-		} else {
-			boolean resolveNow;
-			synchronized (queueLock) {
-				localRoundHash = hash;
-				resolveNow = remoteHashRound == round && remoteRoundHash != null;
-			}
-			if (resolveNow) {
-				resolveRoundHash(round);
+		for (Order o : queue) {
+			if ("WAIT".equals(o.kind)) {
+				total += Actor.TICK;
 			} else {
-				startHashWatchdog(round);
+				total += cellCost(ch, from, o.cell);
+				from = o.cell;
 			}
-			//the tails that just went back (plus any appends that
-			//arrived during the round) may already satisfy the next
-			//round: both queues non-empty again. Checked last, so
-			//the hash above is always taken at this round's settled
-			//end before another round can begin.
-			maybeStartRun();
 		}
+		return total;
 	}
 
-	//host only: once both sides' hashes for a round are in, compare
-	private static void resolveRoundHash(long round) {
-		String local, remote;
+	//host only: recompute both pending tick totals. Caller must hold
+	//queueLock. The totals chain from wherever each character's
+	//committed actions end, so an append's cost is priced against
+	//the position the character will actually start it from.
+	private static void recomputePendingTicksLocked() {
+		if (role != Role.HOST) return;
+		hostHeroPendingTicks = pendingTicks(true);
+		hostAllyPendingTicks = pendingTicks(false);
+	}
+
+	private static float pendingTicks(boolean heroSide) {
+		ArrayList<Order> pending;
 		synchronized (queueLock) {
-			if (hashResolved || hashPendingRound != round) return;
-			local = localRoundHash;
-			remote = remoteRoundHash;
-			if (local == null || remote == null) return;
-			hashResolved = true;
+			pending = new ArrayList<>(heroSide ? pendingHeroQueue : pendingAllyQueue);
 		}
-		if (local.equals(remote)) {
-			netSend("{\"type\":\"roundOk\",\"round\":" + round + "}");
-		} else {
-			GLog.w("Desync in round " + round + ": the two games have diverged!");
-			netSend("{\"type\":\"desync\",\"round\":" + round + "}");
-			fireListenerDesync(round);
+		if (pending.isEmpty() || Dungeon.level == null) return 0;
+		Char ch = heroSide ? Dungeon.hero : PlayerAlly.findAlly();
+		if (ch == null || !ch.isAlive()) return 0;
+		int from = chainEndCell(heroSide, ch);
+		float total = 0;
+		for (Order o : pending) {
+			if ("WAIT".equals(o.kind)) {
+				total += Actor.TICK;
+			} else {
+				total += cellCost(ch, from, o.cell);
+				from = o.cell;
+			}
 		}
+		return total;
 	}
 
-	//if the partner's half of a round's hash check doesn't arrive in
-	//time, say so: silence here would look exactly like sync
-	private static void startHashWatchdog(final long round) {
-		Thread t = new Thread(() -> {
-			sleep(15_000);
-			synchronized (queueLock) {
-				if (!active || hashResolved || hashPendingRound != round) return;
-				hashResolved = true; //warn only once per round
+	//where a character's already-committed chain ends: its
+	//in-flight destination, then each live order's destination
+	private static int chainEndCell(boolean heroSide, Char ch) {
+		int from = ch.pos;
+		if (heroSide) {
+			Hero hero = (Hero) ch;
+			if (hero.curAction instanceof HeroAction.Move) {
+				from = ((HeroAction.Move) hero.curAction).dst;
+			} else if (hero.curAction instanceof HeroAction.Attack) {
+				Char target = ((HeroAction.Attack) hero.curAction).target;
+				if (target != null) from = target.pos;
 			}
-			GLog.w("Partner did not confirm sync for round " + round + ".");
-		}, "CoopHashWatchdog");
-		t.setDaemon(true);
-		t.start();
+		} else {
+			int target = ((PlayerAlly) ch).inFlightTargetCell();
+			if (target >= 0) from = target;
+		}
+		synchronized (queueLock) {
+			for (Order o : (heroSide ? liveHeroQueue : liveAllyQueue)) {
+				if (!"WAIT".equals(o.kind)) from = o.cell;
+			}
+		}
+		return from;
+	}
+
+	//cost of one cell order for a character standing at fromCell.
+	//If the cell holds an enemy, the order plays out as a walk up
+	//to the enemy plus one attack, so it costs the walk to beside
+	//the enemy plus the character's own attack time; otherwise it
+	//costs the walk. Unreachable targets cost 0: the order will
+	//fizzle at feed time, exactly as a tap on an unreachable cell
+	//fizzles in local play.
+	private static float cellCost(Char ch, int fromCell, int cell) {
+		if (Dungeon.level == null || fromCell < 0 || cell < 0
+				|| fromCell >= Dungeon.level.length() || cell >= Dungeon.level.length()) {
+			return 0;
+		}
+		int[] dist = bfsDistances(ch, fromCell, cell);
+		int steps = stepsTo(dist, cell);
+		Char target = Actor.findChar(cell);
+		if (target != null && target != ch && target.alignment == Char.Alignment.ENEMY) {
+			return (steps < 0 ? 0 : steps * stepTime(ch)) + attackTime(ch);
+		}
+		return steps < 0 ? 0 : steps * stepTime(ch);
+	}
+
+	//steps from the distance map to a cell, or to beside it when
+	//the cell itself can't be entered (occupied, most often): the
+	//walk ends adjacent in that case. -1 when neither is reachable.
+	private static int stepsTo(int[] dist, int cell) {
+		if (dist[cell] >= 0) return dist[cell];
+		Level level = Dungeon.level;
+		int width = level.width();
+		int x = cell % width;
+		int y = cell / width;
+		int best = -1;
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dy = -1; dy <= 1; dy++) {
+				if (dx == 0 && dy == 0) continue;
+				int nx = x + dx, ny = y + dy;
+				if (nx < 0 || ny < 0 || nx >= width || ny >= level.height()) continue;
+				int d = dist[ny * width + nx];
+				if (d >= 0 && (best < 0 || d < best)) best = d;
+			}
+		}
+		return best;
+	}
+
+	//shortest-path distances from a cell over the level, from a
+	//private breadth-first search (local arrays only). The game's
+	//PathFinder keeps its distance map in shared statics, which the
+	//render and network threads must never touch while the actor
+	//thread is pathfinding for real; a plain BFS over the same
+	//passable grid reports the same step counts PathFinder.find
+	//would. The grid mirrors the character's own pathing: the hero
+	//paths only through explored floor (as its getCloser builds
+	//it), mobs path anywhere passable, and other characters block
+	//their cells.
+	private static int[] bfsDistances(Char ch, int from, int targetCell) {
+		Level level = Dungeon.level;
+		int len = level.length();
+		int width = level.width();
+		boolean[] passable = new boolean[len];
+		for (int i = 0; i < len; i++) {
+			passable[i] = level.passable[i]
+					&& (!(ch instanceof Hero) || level.visited[i] || level.mapped[i]);
+		}
+		for (Char other : Actor.chars()) {
+			if (other != ch) {
+				passable[other.pos] = false;
+			}
+		}
+		passable[from] = true;
+
+		int[] dist = new int[len];
+		Arrays.fill(dist, -1);
+		ArrayDeque<Integer> queue = new ArrayDeque<>();
+		dist[from] = 0;
+		queue.add(from);
+		while (!queue.isEmpty()) {
+			int cell = queue.poll();
+			int x = cell % width;
+			int y = cell / width;
+			for (int dx = -1; dx <= 1; dx++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					if (dx == 0 && dy == 0) continue;
+					int nx = x + dx, ny = y + dy;
+					if (nx < 0 || ny < 0 || nx >= width || ny >= level.height()) continue;
+					int n = ny * width + nx;
+					if (dist[n] < 0 && passable[n]) {
+						dist[n] = dist[cell] + 1;
+						queue.add(n);
+					}
+				}
+			}
+		}
+		return dist;
+	}
+
+	//time one step of movement takes this character right now: the
+	//same 1/speed its own move code spends (Hero.getCloser and
+	//PlayerAlly.act both spend 1/speed per step). Speed effects
+	//(haste, cripple, ...) are inside speed(), so a hasted step
+	//costs its real fraction of a tick.
+	private static float stepTime(Char ch) {
+		return 1f / ch.speed();
+	}
+
+	//time one attack takes this character: the same attackDelay()
+	//its onAttackComplete spends (the hero's includes its weapon's
+	//speed factor)
+	private static float attackTime(Char ch) {
+		if (ch instanceof Hero) return ((Hero) ch).attackDelay();
+		if (ch instanceof Mob) return ((Mob) ch).attackDelay();
+		return Actor.TICK;
+	}
+
+	//tick totals travel and display at two decimals, exactly (no
+	//rounding up to whole ticks): four hasted steps at a third of
+	//a tick each are "1.33" on both clients.
+	private static String fmt2(float v) {
+		return String.format(Locale.US, "%.2f", v);
 	}
 
 	//***
@@ -1150,9 +1284,9 @@ public class CoopSession {
 		if (l != null) postToRender(l::onPeerJoined);
 	}
 
-	private static void fireListenerDesync(long round) {
+	private static void fireListenerDesync(long check) {
 		Listener l = listener;
-		if (l != null) postToRender(() -> l.onDesync(round));
+		if (l != null) postToRender(() -> l.onDesync(check));
 	}
 
 	private static HeroClass parseHeroClass(String name) {
@@ -1246,8 +1380,18 @@ public class CoopSession {
 		return v == Long.MIN_VALUE ? fallback : (int) v;
 	}
 
+	private static float jsonFloat(String line, String key, float fallback) {
+		String v = jsonStr(line, key);
+		if (v == null) return fallback;
+		try {
+			return Float.parseFloat(v);
+		} catch (NumberFormatException e) {
+			return fallback;
+		}
+	}
+
 	//orders travel as strings: "C:<cell>" for a tap on a cell, "W"
-	//for a wait; round broadcasts carry them in arrays
+	//for a wait; queues broadcasts carry them in arrays
 	private static String encodeOrder(Order o) {
 		if ("WAIT".equals(o.kind)) {
 			return "W";

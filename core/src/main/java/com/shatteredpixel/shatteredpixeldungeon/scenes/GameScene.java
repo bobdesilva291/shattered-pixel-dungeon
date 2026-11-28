@@ -110,6 +110,7 @@ import com.shatteredpixel.shatteredpixeldungeon.ui.QuickSlotButton;
 import com.shatteredpixel.shatteredpixeldungeon.ui.ResumeIndicator;
 import com.shatteredpixel.shatteredpixeldungeon.ui.RightClickMenu;
 import com.shatteredpixel.shatteredpixeldungeon.ui.StatusPane;
+import com.shatteredpixel.shatteredpixeldungeon.ui.RenderedTextBlock;
 import com.shatteredpixel.shatteredpixeldungeon.ui.StyledButton;
 import com.shatteredpixel.shatteredpixeldungeon.ui.Tag;
 import com.shatteredpixel.shatteredpixeldungeon.ui.TargetHealthIndicator;
@@ -217,6 +218,7 @@ public class GameScene extends PixelScene {
 	//multiplayer fork (phase 3): online co-op queue display and
 	//controls, only present while a session is active
 	private StyledButton coopStatusButton;
+	private RenderedTextBlock coopRoomLabel;
 	private StyledButton coopClearButton;
 	private String coopStatusLabel;
 	private float coopButtonsY = -1;
@@ -539,8 +541,8 @@ public class GameScene extends PixelScene {
 		add(new Button() {
 			@Override
 			protected void onClick() {
-				//multiplayer fork (phase 3): in an online session the
-				//order applier owns control switching, so the key is inert
+				//multiplayer fork (phase 3): in an online session each
+				//player drives only their own character, so the key is inert
 				if (CoopSession.active) {
 					CoopSession.notePartnerTap();
 					return;
@@ -566,16 +568,17 @@ public class GameScene extends PixelScene {
 		}
 
 		//multiplayer fork (phase 3): in an online session, taps queue
-		//orders instead of moving anyone; rounds run on their own
-		//whenever both queues are non-empty. This is a pure status
-		//readout of the two queues (it never commits anything), plus
-		//a queue clear button; refreshCoopButtons keeps them in sync
-		//with CoopSession from update().
+		//orders instead of moving anyone; the characters feed from
+		//their queues in-sim whenever time is flowing. This is a pure
+		//status readout of the two queues' remaining time (it never
+		//commits anything), plus a button that takes back unmerged
+		//appends; refreshCoopButtons keeps them in sync with
+		//CoopSession from update().
 		if (CoopSession.active) {
-			coopStatusButton = new StyledButton(Chrome.Type.GREY_BUTTON_TR, "Queue: you 0, partner 0", 9) {
+			coopStatusButton = new StyledButton(Chrome.Type.GREY_BUTTON_TR, "Queue: you 0.00, partner 0.00", 9) {
 				@Override
 				protected void onClick() {
-					//status display only: rounds start automatically
+					//status display only: queues run on their own
 				}
 			};
 			coopStatusButton.camera = uiCamera;
@@ -592,6 +595,17 @@ public class GameScene extends PixelScene {
 			add(coopClearButton);
 
 			layoutCoopButtons();
+
+			//multiplayer fork (phase 3): the room code, top-left, so
+			//either player can read it off mid-game. Pure display: a
+			//text block is not a pointer area and never takes touches.
+			coopRoomLabel = new RenderedTextBlock("Room: " + CoopSession.roomCode, 6);
+			coopRoomLabel.camera = uiCamera;
+			coopRoomLabel.hardlight(0xCCCCCC);
+			coopRoomLabel.alpha(0.7f);
+			RectF roomInsets = getCommonInsets();
+			coopRoomLabel.setPos(roomInsets.left + 2, roomInsets.top + 2);
+			add(coopRoomLabel);
 		}
 
 		if (insets.bottom > 0){
@@ -854,8 +868,8 @@ public class GameScene extends PixelScene {
 		}
 
 		//multiplayer fork (phase 3): online session bookkeeping for a
-		//fresh scene (reseeds the RNG, starts the round executor, and
-		//tells a waiting guest to start)
+		//fresh scene (reseeds the RNG, and tells a waiting guest to
+		//start)
 		CoopSession.onGameSceneCreate();
 
 		if (!invVisible) toggleInvPane();
@@ -953,7 +967,7 @@ public class GameScene extends PixelScene {
 	private void layoutCoopButtons() {
 		if (coopStatusButton == null) return;
 		RectF insets = getCommonInsets();
-		float statusWidth = 110;
+		float statusWidth = 132;
 		float clearWidth = 24;
 		float height = 20;
 		float y = toolbar.top() - height - 2;
@@ -969,8 +983,10 @@ public class GameScene extends PixelScene {
 			//the session ended while playing: the controls go with it
 			remove(coopStatusButton);
 			remove(coopClearButton);
+			remove(coopRoomLabel);
 			coopStatusButton = null;
 			coopClearButton = null;
+			coopRoomLabel = null;
 			coopStatusLabel = null;
 			return;
 		}
@@ -978,20 +994,16 @@ public class GameScene extends PixelScene {
 			layoutCoopButtons();
 		}
 
-		String label;
-		if (CoopSession.isRoundActive()) {
-			label = "Playing...";
-		} else {
-			label = "Queue: you " + CoopSession.localQueueSize()
-					+ ", partner " + CoopSession.partnerQueueSize();
-		}
+		//queued time is exact float time, shown to two decimals (a
+		//hasted step is a fraction of a tick, never rounded up)
+		String label = "Queue: you " + String.format(Locale.US, "%.2f", CoopSession.localTicks())
+				+ ", partner " + String.format(Locale.US, "%.2f", CoopSession.partnerTicks());
 		if (!label.equals(coopStatusLabel)) {
 			coopStatusLabel = label;
 			coopStatusButton.text(label);
 		}
 		coopStatusButton.enable(false);
-		coopClearButton.enable(!CoopSession.isRoundActive()
-				&& CoopSession.localQueueSize() > 0);
+		coopClearButton.enable(CoopSession.localPendingTicks() > 0);
 	}
 
 	@Override

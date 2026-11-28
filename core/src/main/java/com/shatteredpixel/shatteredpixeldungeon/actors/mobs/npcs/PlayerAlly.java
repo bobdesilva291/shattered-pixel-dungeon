@@ -241,6 +241,23 @@ public class PlayerAlly extends DirectableAlly {
 		return targetCell != -1 || targetEnemy != null || waitQueued;
 	}
 
+	//multiplayer fork (phase 3): the in-flight order's destination
+	//cell (the enemy's position for an attack order), or -1 when
+	//there is none. Used by the co-op queue readout's tick
+	//accounting.
+	public int inFlightTargetCell() {
+		if (targetEnemy != null) return targetEnemy.pos;
+		return targetCell;
+	}
+
+	public boolean inFlightIsAttack() {
+		return targetEnemy != null;
+	}
+
+	public boolean waitIsQueued() {
+		return waitQueued;
+	}
+
 	//the ally's equivalent of Hero.handle: converts a clicked cell into an order
 	public boolean handleCell(int cell) {
 		if (cell == -1 || !isAlive()) {
@@ -280,7 +297,11 @@ public class PlayerAlly extends DirectableAlly {
 		//exactly the game's own interrupt mechanics for this
 		//character, nothing input-originated.
 		CoopSession.noteInterrupt();
-		if (controlled && targetCell != -1) {
+		//multiplayer fork (phase 3): in a session this character is
+		//queue-driven on both clients even though control is never
+		//toggled to it, so the cancel applies there too, identically
+		//on both clients
+		if ((controlled || CoopSession.active) && targetCell != -1) {
 			targetCell = -1;
 		}
 	}
@@ -311,7 +332,9 @@ public class PlayerAlly extends DirectableAlly {
 		//mirror Hero.checkVisibleMobs: a newly-seen enemy interrupts a
 		//queued move, so the player can react to what this character just
 		//saw. Tracked every turn (even uncontrolled) so the comparison is
-		//never stale, but only the controlled character's queue is cut.
+		//never stale, but only the controlled character's queue is cut
+		//(in an online session this character is always the driven one,
+		//so its queue is cut there too, identically on both clients).
 		boolean newEnemy = false;
 		java.util.ArrayList<Mob> visible = new java.util.ArrayList<>();
 		for (Mob m : Dungeon.level.mobs.toArray(new Mob[0])) {
@@ -323,7 +346,7 @@ public class PlayerAlly extends DirectableAlly {
 			}
 		}
 		visibleEnemies = visible;
-		if (newEnemy && controlled && targetCell != -1) {
+		if (newEnemy && (controlled || CoopSession.active) && targetCell != -1) {
 			targetCell = -1;
 			//multiplayer fork: this branch bypasses interruptMove(),
 			//so note the session's new-enemy interrupt here too
@@ -337,65 +360,101 @@ public class PlayerAlly extends DirectableAlly {
 			return true;
 		}
 
-		if (waitQueued) {
-			waitQueued = false;
-			spend(TICK);
-			return true;
-		}
+		//multiplayer fork (phase 3): in an online session this
+		//character is fed by player 2's queue at the same point local
+		//play parks it for input, so the order sections run in a
+		//loop: when no order is in flight, a session feeds the next
+		//queued order and loops back to execute a step of it, or
+		//parks (freezing time for everyone) if the queue is empty.
+		//In local play the loop never repeats: it breaks straight to
+		//the park/hold tail below, exactly as before.
+		boolean fedFromQueue = false;
+		while (true) {
 
-		//attack order: move toward the enemy until in reach, then hit it
-		Char enemy = targetEnemy;
-		if (enemy != null && (!enemy.isAlive() || enemy == this)) {
-			targetEnemy = null;
-			enemy = null;
-		}
-		if (enemy != null) {
-			this.enemy = enemy; //Mob.onAttackComplete strikes this field
-			if (canAttack(enemy)) {
-				//one click, one attack, like the hero's attack action: the
-				//order is consumed as the attack launches, so the player
-				//re-evaluates after each exchange instead of player 2
-				//fighting to the death on a single click
+			if (waitQueued) {
+				waitQueued = false;
+				spend(TICK);
+				return true;
+			}
+
+			//attack order: move toward the enemy until in reach, then hit it
+			Char enemy = targetEnemy;
+			if (enemy != null && (!enemy.isAlive() || enemy == this)) {
 				targetEnemy = null;
-				return doAttack(enemy);
-			} else {
-				int oldPos = pos;
-				if (getCloser(enemy.pos)) {
-					spend(1 / speed());
-					boolean moved = moveSprite(oldPos, pos);
-					refreshVision();
-					return moved;
-				} else {
-					//can't get closer right now, hold position but keep the order
-					spend(TICK);
-					return true;
-				}
+				enemy = null;
 			}
-		}
-
-		//move order: one step per turn, like the hero's move action
-		if (targetCell != -1) {
-			if (targetCell == pos) {
-				targetCell = -1;
-				tryPickUp();
-			} else {
-				int oldPos = pos;
-				if (getCloser(targetCell)) {
-					spend(1 / speed());
-					boolean moved = moveSprite(oldPos, pos);
-					refreshVision();
-					if (pos == targetCell) {
-						targetCell = -1;
-						tryPickUp();
+			if (enemy != null) {
+				this.enemy = enemy; //Mob.onAttackComplete strikes this field
+				if (canAttack(enemy)) {
+					//one click, one attack, like the hero's attack action: the
+					//order is consumed as the attack launches, so the player
+					//re-evaluates after each exchange instead of player 2
+					//fighting to the death on a single click
+					targetEnemy = null;
+					return doAttack(enemy);
+				} else {
+					int oldPos = pos;
+					if (getCloser(enemy.pos)) {
+						spend(1 / speed());
+						boolean moved = moveSprite(oldPos, pos);
+						refreshVision();
+						return moved;
+					} else {
+						//can't get closer right now, hold position but keep the order
+						spend(TICK);
+						return true;
 					}
-					return moved;
-				} else {
-					//path is blocked or the target is unreachable, drop the order
-					targetCell = -1;
-					spend(TICK);
-					return true;
 				}
 			}
+
+			//move order: one step per turn, like the hero's move action
+			if (targetCell != -1) {
+				if (targetCell == pos) {
+					targetCell = -1;
+					tryPickUp();
+					//the order is complete without a step: loop back
+					//(a session may feed the next order; local play
+					//breaks to the tail), instead of falling through
+					continue;
+				} else {
+					int oldPos = pos;
+					if (getCloser(targetCell)) {
+						spend(1 / speed());
+						boolean moved = moveSprite(oldPos, pos);
+						refreshVision();
+						if (pos == targetCell) {
+							targetCell = -1;
+							tryPickUp();
+						}
+						return moved;
+					} else {
+						//path is blocked or the target is unreachable, drop the order
+						targetCell = -1;
+						spend(TICK);
+						return true;
+					}
+				}
+			}
+
+			//no order in flight: this is the input point
+			if (CoopSession.active && !fedFromQueue) {
+				fedFromQueue = true;
+				if (CoopSession.feedAlly(this)) {
+					continue;
+				}
+				//the queue is empty: park like the controlled ally
+				//does, which freezes time for everyone until the
+				//session's freeze protocol releases us. The camera
+				//follows on player 2's own client only.
+				awaitingInput = true;
+				if (CoopSession.isGuest() && sprite != null) {
+					Camera.main.panFollow(sprite, 5f);
+				}
+				CoopSession.onCharacterParked();
+				return false;
+			}
+
+			break;
 		}
 
 		if (controlled) {

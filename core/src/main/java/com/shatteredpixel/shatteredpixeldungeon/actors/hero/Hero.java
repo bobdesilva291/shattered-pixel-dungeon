@@ -880,10 +880,33 @@ public class Hero extends Char {
 		
 		boolean actResult;
 		if (curAction == null) {
-			
+
 			if (resting) {
 				spendConstant( TIME_TO_REST );
 				next();
+			} else if (CoopSession.active) {
+				//multiplayer fork (phase 3): in an online session the
+				//hero is driven by player 1's queue on both clients,
+				//not by local control: take the next queued order if
+				//there is one, or park (which freezes time for
+				//everyone) and let the session run its freeze
+				//protocol. The phase 2 hold branch below must not
+				//fire here: control is never toggled in a session, so
+				//who is "controlled" locally says nothing about whose
+				//turn it is.
+				if (CoopSession.feedHero( this )) {
+					//the order set an action: execute one step of it
+					//now, exactly as if the input had arrived just
+					//before this call. (A wait order has already
+					//spent its time inside feedHero and leaves
+					//curAction null, so it takes the normal tail.)
+					if (curAction != null) {
+						return actCurrentAction();
+					}
+				} else {
+					ready();
+					CoopSession.onCharacterParked();
+				}
 			} else if (PlayerAlly.allyControlled()) {
 				//multiplayer fork (phase 2): while player 2's character is
 				//the controlled one, the hero holds position and lets time
@@ -906,48 +929,70 @@ public class Hero extends Char {
 			}
 			
 			actResult = false;
-			
-		} else {
-			
-			resting = false;
-			
-			ready = false;
-			
-			if (curAction instanceof HeroAction.Move) {
-				actResult = actMove( (HeroAction.Move)curAction );
-				
-			} else if (curAction instanceof HeroAction.Interact) {
-				actResult = actInteract( (HeroAction.Interact)curAction );
-				
-			} else if (curAction instanceof HeroAction.Buy) {
-				actResult = actBuy( (HeroAction.Buy)curAction );
-				
-			}else if (curAction instanceof HeroAction.PickUp) {
-				actResult = actPickUp( (HeroAction.PickUp)curAction );
-				
-			} else if (curAction instanceof HeroAction.OpenChest) {
-				actResult = actOpenChest( (HeroAction.OpenChest)curAction );
-				
-			} else if (curAction instanceof HeroAction.Unlock) {
-				actResult = actUnlock((HeroAction.Unlock) curAction);
-				
-			} else if (curAction instanceof HeroAction.Mine) {
-				actResult = actMine( (HeroAction.Mine)curAction );
 
-			}else if (curAction instanceof HeroAction.LvlTransition) {
-				actResult = actTransition( (HeroAction.LvlTransition)curAction );
-				
-			} else if (curAction instanceof HeroAction.Attack) {
-				actResult = actAttack( (HeroAction.Attack)curAction );
-				
-			} else if (curAction instanceof HeroAction.Alchemy) {
-				actResult = actAlchemy( (HeroAction.Alchemy)curAction );
-				
-			} else {
-				actResult = false;
+		} else {
+
+			actResult = actCurrentAction();
+
+			//multiplayer fork (phase 3): in a session, an action that
+			//just completed has readied the hero, which normally
+			//parks the actor thread until input arrives. The queue
+			//is the input now: release the park so the thread loops
+			//and the next input point can feed from the queue (or
+			//freeze there, if the queue is empty).
+			if (CoopSession.active && curAction == null) {
+				next();
 			}
 		}
-		
+
+		return actResult;
+	}
+
+	//executes one step of the hero's current action. Extracted from
+	//act() so a queue-fed action can be stepped in the same call
+	//that fed it; behaviour is otherwise unchanged.
+	private boolean actCurrentAction() {
+
+		resting = false;
+
+		ready = false;
+
+		boolean actResult;
+
+		if (curAction instanceof HeroAction.Move) {
+			actResult = actMove( (HeroAction.Move)curAction );
+
+		} else if (curAction instanceof HeroAction.Interact) {
+			actResult = actInteract( (HeroAction.Interact)curAction );
+
+		} else if (curAction instanceof HeroAction.Buy) {
+			actResult = actBuy( (HeroAction.Buy)curAction );
+
+		}else if (curAction instanceof HeroAction.PickUp) {
+			actResult = actPickUp( (HeroAction.PickUp)curAction );
+
+		} else if (curAction instanceof HeroAction.OpenChest) {
+			actResult = actOpenChest( (HeroAction.OpenChest)curAction );
+
+		} else if (curAction instanceof HeroAction.Unlock) {
+			actResult = actUnlock((HeroAction.Unlock) curAction);
+
+		} else if (curAction instanceof HeroAction.Mine) {
+			actResult = actMine( (HeroAction.Mine)curAction );
+
+		}else if (curAction instanceof HeroAction.LvlTransition) {
+			actResult = actTransition( (HeroAction.LvlTransition)curAction );
+
+		} else if (curAction instanceof HeroAction.Attack) {
+			actResult = actAttack( (HeroAction.Attack)curAction );
+
+		} else if (curAction instanceof HeroAction.Alchemy) {
+			actResult = actAlchemy( (HeroAction.Alchemy)curAction );
+
+		} else {
+			actResult = false;
+		}
+
 		return actResult;
 	}
 	
