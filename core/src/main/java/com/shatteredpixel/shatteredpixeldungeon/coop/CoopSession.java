@@ -1077,6 +1077,7 @@ public class CoopSession {
 			firstPark = !frozen;
 			frozen = true;
 		}
+		System.out.println("COOPDIAG park role=" + role + " first=" + firstPark);
 		if (firstPark) {
 			beginCheckpoint();
 		}
@@ -1113,6 +1114,8 @@ public class CoopSession {
 					+ ",\"ally\":" + encodeSlot(liveAlly) + "}";
 			release = computeReleaseLocked();
 			if (release) frozen = false;
+			System.out.println("COOPDIAG hostMerge liveH=" + (liveHero != null)
+					+ " liveA=" + (liveAlly != null) + " release=" + release);
 		}
 		netSend(msg);
 		broadcastQueueInfo();
@@ -1134,6 +1137,8 @@ public class CoopSession {
 			}
 			release = computeReleaseLocked();
 			if (release) frozen = false;
+			System.out.println("COOPDIAG guestApply liveH=" + (liveHero != null)
+					+ " liveA=" + (liveAlly != null) + " release=" + release);
 		}
 		if (release) releaseParked();
 	}
@@ -1160,6 +1165,10 @@ public class CoopSession {
 				|| hero == null || !hero.isAlive() || hero.curAction != null;
 		boolean allyWork = liveAlly != null
 				|| ally == null || !ally.isAlive() || ally.hasOrders();
+		System.out.println("COOPDIAG releaseCheck heroParked=" + heroParked
+				+ " allyParked=" + allyParked + " liveH=" + (liveHero != null)
+				+ " liveA=" + (liveAlly != null) + " heroWork=" + heroWork
+				+ " allyWork=" + allyWork);
 		if (heroParked && liveHero == null) return false;
 		if (allyParked && liveAlly == null) return false;
 		return heroWork && allyWork;
