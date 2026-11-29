@@ -54,7 +54,7 @@ public abstract class Key extends Item {
 	public boolean doPickUp(Hero hero, int pos) {
 		Catalog.setSeen(getClass());
 		Statistics.itemTypesDiscovered.add(getClass());
-		GameScene.pickUpJournal(this, pos);
+		GameScene.pickUpJournal(this, pos, hero); //coop37 (W2): the picker
 		WndJournal.last_index = 0;
 		Notes.add(this);
 		Sample.INSTANCE.play( Assets.Sounds.ITEM );

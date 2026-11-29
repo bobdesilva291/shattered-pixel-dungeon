@@ -227,6 +227,14 @@ public class CoopSession {
 			//so the setControlled toggle would do nothing here on
 			//any scene after the first, and the camera would stay
 			//on the hero (the floor-change / rejoin bug).
+			//coop37 (W3): GameScene.create just snapped the camera onto
+			//player 1 (the hero sprite) and panned to him, so every guest
+			//scene (floor change, any resync snapshot) opened on player 1
+			//and visibly slid over. Open on player 2 instead.
+			PlayerAlly own = PlayerAlly.findAlly();
+			if (own != null && own.sprite != null) {
+				com.watabou.noosa.Camera.main.snapTo(own.sprite.center());
+			}
 			if (PlayerAlly.bindControl()) {
 				guestControlBound = true;
 			}
@@ -246,6 +254,41 @@ public class CoopSession {
 
 		if (role == Role.HOST) {
 			maybeStartGuestRun();
+		}
+	}
+
+	//***
+	// coop37 (W3): the guest's camera belongs to player 2
+	//***
+
+	//the local player's own character sprite on the co-op guest (player
+	//2's), for UI "show me" camera moves that vanilla aims at
+	//Dungeon.hero (player 1's puppet there). Null everywhere else
+	//(offline and the host): callers keep their vanilla line.
+	public static com.watabou.noosa.Visual guestOwnSprite() {
+		if (!puppetMode || role != Role.GUEST) return null;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally == null || ally.sprite == null || ally.sprite.parent == null) return null;
+		return ally.sprite;
+	}
+
+	//guest, render thread, every frame (GameScene.update): the follow
+	//target is player 2's sprite, authoritatively. Camera.panTo/snapTo
+	//null the follow target and panFollow can retarget it; on the guest
+	//nothing else re-binds it until player 2's sprite next moves or is
+	//placed (PlayerAllySprite.move/place), so any such call left the view
+	//on player 1 (or wherever) while he stood, fought or used items. Any
+	//target other than his sprite is re-bound here the next frame.
+	//A map drag (Camera.shift) keeps the target and only stops the pan,
+	//so the vanilla look-around drag is untouched, as in vanilla until the
+	//character's next move. Idle before the first bind (bindControl's
+	//job) and once his body is gone (dead: no sprite to follow).
+	public static void guestCameraGuard() {
+		if (!guestControlBound) return;
+		com.watabou.noosa.Visual own = guestOwnSprite();
+		if (own == null) return;
+		if (com.watabou.noosa.Camera.main.followTarget() != own) {
+			com.watabou.noosa.Camera.main.panFollow(own, 5f);
 		}
 	}
 
@@ -595,6 +638,21 @@ public class CoopSession {
 				final com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent t = parseTalent(jsonStr(line, "talent"));
 				if (t == null) return;
 				postToRender(() -> hostApplyAllyTalent(t, 0));
+				break;
+			}
+			case "qslot": {
+				//coop37 (W1): player 2 binds a quickslot (zero time,
+				//never an order: see hostApplyAllyQuickslot)
+				if (role != Role.HOST) return;
+				final String ref = jsonStr(line, "ref");
+				final int slot;
+				try {
+					slot = Integer.parseInt(jsonStr(line, "slot"));
+				} catch (RuntimeException e) {
+					return;
+				}
+				if (ref == null) return;
+				postToRender(() -> hostApplyAllyQuickslot(slot, ref, 0));
 				break;
 			}
 			case "qclear": {
@@ -1974,6 +2032,51 @@ public class CoopSession {
 			GLog.w(playerName(true) + "'s talent upgrade failed.");
 		}
 		//always resend: the guest's display copy took the point optimistically
+		shadowAllySheet = null;
+		wakeDeltaThread();
+	}
+
+	//coop37 (W1): guest, render thread (QuickSlotButton.set): player 2
+	//bound an item to one of his quickslots. The guest's bar is his synced
+	//display sheet's (guestAdoptSheet), so a purely local binding was
+	//overwritten by the host's next allySheet resend and never reached his
+	//real sheet. Like a talent point: the display copy takes it at once
+	//(QuickSlotButton.set already did), the host applies it to the real
+	//sheet and its sheet signature (which carries the quickslot refs)
+	//resends the authoritative bar. Zero time: no order, no slot.
+	public static void guestQuickslotAssigned(int slot, Item item) {
+		if (!active || role != Role.GUEST || item == null) return;
+		CoopAllyHero sheet = guestSheet();
+		if (sheet == null || Dungeon.quickslot != sheet.quickslot) return;
+		String ref = itemRefOf(sheet, item);
+		if (ref == null) return;
+		netSend("{\"type\":\"qslot\",\"slot\":\"" + slot + "\",\"ref\":\"" + esc(typedRef(ref)) + "\"}");
+	}
+
+	//coop37 (W1): host, render thread: apply one of player 2's quickslot
+	//bindings to his real sheet. Same thread discipline as
+	//hostApplyAllyTalent (the actor thread reads sheet.quickslot inside
+	//asAlly / withAllyQuickslot): only while it is idle and no swap is up,
+	//else retried next frame. A stale ref (his pack changed meanwhile) is
+	//refused and the truth resent, so the guest's optimistic copy reverts.
+	private static void hostApplyAllyQuickslot(int slot, String ref, int tries) {
+		if (!active || role != Role.HOST) return;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally == null) return;
+		if (!GameScene.actorThreadIdle() || allySwapActive()) {
+			if (tries < TALENT_RETRY_FRAMES) {
+				postToRender(() -> hostApplyAllyQuickslot(slot, ref, tries + 1));
+			} else {
+				shadowAllySheet = null;
+				wakeDeltaThread();
+			}
+			return;
+		}
+		CoopAllyHero sheet = ally.sheet();
+		Item item = resolveItemRef(sheet, ref);
+		if (item != null && slot >= 0 && slot < QuickSlot.SIZE && item.defaultAction() != null) {
+			sheet.quickslot.setSlot(slot, item);
+		}
 		shadowAllySheet = null;
 		wakeDeltaThread();
 	}
@@ -5149,6 +5252,14 @@ public class CoopSession {
 			}
 		}
 
+		//coop37 (W2): attributed pickup fly-tos
+		ArrayList<String> picks = new ArrayList<>();
+		synchronized (pickQueue) {
+			while (!pickQueue.isEmpty() && picks.size() < 12) {
+				picks.add(pickQueue.poll());
+			}
+		}
+
 		//coop33 (W9): redraw the host's fog for cells player 2 explored
 		if (hostFogDirty) {
 			hostFogDirty = false;
@@ -5170,7 +5281,7 @@ public class CoopSession {
 				&& emo.length() == 0 && plants.length() == 0 && traps.length() == 0
 				&& blobs.length() == 0 && busy == null && down == null
 				&& visNew.length() == 0 && mapNew.length() == 0
-				&& spriteStates.isEmpty() && texts.isEmpty()) {
+				&& spriteStates.isEmpty() && texts.isEmpty() && picks.isEmpty()) {
 			return;
 		}
 		StringBuilder msg = new StringBuilder("{\"type\":\"delta\"");
@@ -5210,6 +5321,15 @@ public class CoopSession {
 			String sep = "";
 			for (String t : texts) {
 				msg.append(sep).append(t);
+				sep = ",";
+			}
+			msg.append(']');
+		}
+		if (!picks.isEmpty()) {
+			msg.append(",\"pick\":[");
+			String sep = "";
+			for (String p : picks) {
+				msg.append(sep).append(p);
 				sep = ",";
 			}
 			msg.append(']');
@@ -5255,6 +5375,14 @@ public class CoopSession {
 		if (allySwapActive() || swapEpoch != epochAtStart) {
 			synchronized (deltaLock) {
 				shadowMap = null;
+			}
+			//coop37 (W2): player 2's pickups are queued INSIDE his swap
+			//(asAlly), exactly when this discard fires; a floor snapshot
+			//carries no effects, so keep them for the next pass
+			if (!picks.isEmpty()) {
+				synchronized (pickQueue) {
+					for (int i = picks.size() - 1; i >= 0; i--) pickQueue.addFirst(picks.get(i));
+				}
 			}
 			return;
 		}
@@ -5436,6 +5564,75 @@ public class CoopSession {
 		}
 	}
 
+	//***
+	// coop37 (W2): pickup fly-to attribution
+	//***
+
+	//host -> guest pickup effects: prebuilt JSON arrays
+	//[p2 (1 = player 2 picked), journal (1 = keys/pages, to the journal
+	//button), cell, item image, glow color (-1 none), glow period ms]
+	private static final ArrayDeque<String> pickQueue = new ArrayDeque<>();
+
+	//GameScene.pickUp / pickUpJournal in a session. Before coop37 every
+	//pickup flew into the LOCAL bag (Toolbar.pickup knows no picker), so
+	//on the host player 2's pickups flew into player 1's bag. The picker
+	//is the Hero whose doPickUp ran: player 2's sheet (CoopAllyHero) for
+	//his pickups (PlayerAlly.tryPickUp runs doPickUp(sheet) inside
+	//asAlly), player 1 otherwise; a caller without a picker falls back to
+	//allyActing(). The local player's own pickup keeps vanilla's fly-to-
+	//bag; the partner's flies to the partner's sprite, and is skipped
+	//when that sprite isn't shown on this screen.
+	//The guest never runs this: its actor thread parks in puppetMode, so
+	//no doPickUp ever runs there and it showed NO pickup effect at all;
+	//its effects replay from the host's "pick" delta (applyPickups).
+	//Runs on the actor thread (as vanilla's pickup effect does).
+	public static void pickupFx(Item item, int pos, Hero picker, boolean journal) {
+		if (!active || item == null || role != Role.HOST) return;
+		boolean p2 = picker != null ? picker instanceof CoopAllyHero : allyActing();
+		int image = item.image();
+		com.shatteredpixel.shatteredpixeldungeon.sprites.ItemSprite.Glowing glow = item.glowing();
+		if (started) {
+			String entry = "[" + (p2 ? 1 : 0) + "," + (journal ? 1 : 0) + "," + pos + "," + image + ","
+					+ (glow == null ? -1 : glow.color) + "," + (glow == null ? 0 : Math.round(glow.period * 1000f)) + "]";
+			synchronized (pickQueue) {
+				if (pickQueue.size() < 24) pickQueue.add(entry);
+			}
+		}
+		if (!p2) {
+			GameScene.coopPickUpFx(item, image, glow, pos, null, journal);
+			return;
+		}
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally == null || ally.sprite == null || ally.sprite.parent == null || !ally.sprite.visible) return;
+		GameScene.coopPickUpFx(item, image, glow, pos, ally.sprite, journal);
+	}
+
+	//guest, render thread (delta): the host's pickups, attributed. The
+	//guest is player 2: his own pickups fly to his bag / journal button
+	//(vanilla's look), player 1's to player 1's sprite when it is shown
+	private static void applyPickups(String body) {
+		for (String entry : splitTopLevel(body)) {
+			ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+			if (f.size() < 6) continue;
+			boolean p2 = leafInt(f.get(0), 0) == 1;
+			boolean journal = leafInt(f.get(1), 0) == 1;
+			int pos = leafInt(f.get(2), -1);
+			int image = leafInt(f.get(3), -1);
+			int color = leafInt(f.get(4), -1);
+			int periodMs = leafInt(f.get(5), 0);
+			if (Dungeon.level == null || pos < 0 || pos >= Dungeon.level.length() || image < 0) continue;
+			com.shatteredpixel.shatteredpixeldungeon.sprites.ItemSprite.Glowing glow = color < 0 ? null
+					: new com.shatteredpixel.shatteredpixeldungeon.sprites.ItemSprite.Glowing(color, periodMs > 0 ? periodMs / 1000f : 1f);
+			if (p2) {
+				GameScene.coopPickUpFx(null, image, glow, pos, null, journal);
+			} else {
+				Hero p1 = Dungeon.hero;
+				if (p1 == null || p1.sprite == null || p1.sprite.parent == null || !p1.sprite.visible) continue;
+				GameScene.coopPickUpFx(null, image, glow, pos, p1.sprite, journal);
+			}
+		}
+	}
+
 	//coop32: whether player 2's character has work in flight, from
 	//the host's deltas. Drives the guest's BusyIndicator (the guest's
 	//Dungeon.hero is a puppet whose ready flag never moves).
@@ -5481,6 +5678,9 @@ public class CoopSession {
 		}
 		synchronized (textQueue) {
 			textQueue.clear();
+		}
+		synchronized (pickQueue) { //coop37 (W2)
+			pickQueue.clear();
 		}
 		guestAllyBusy = false;
 		guestHeroTicks = 0;
@@ -5862,6 +6062,11 @@ public class CoopSession {
 				}
 			}
 		}
+
+		//coop37 (W2): attributed pickup fly-tos (after heapDel: the heap
+		//is gone as the icon leaves its cell, as on the host)
+		body = arrayBody(line, "pick");
+		if (body != null) applyPickups(body);
 
 		//coop35 (W1): player 2's own sheet (inventory, level, class)
 		String allySheetData = jsonStr(line, "allySheet");

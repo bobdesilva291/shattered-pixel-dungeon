@@ -220,7 +220,14 @@ public class QuickSlotButton extends Button {
 	
 	@Override
 	protected void onClick() {
-		if (Dungeon.hero.ready && !GameScene.cancel()) {
+		//the slot-ASSIGN path: reached when the ItemSlot child is disabled
+		//(empty or placeholder slot) so the click falls through to this
+		//button, and via every long/right click on the slot. Binding a
+		//slot costs no time. multiplayer fork (coop37, W1): in a session it
+		//follows the bar's own gate (CoopSession.itemUiOpen) instead of
+		//Hero.ready, which on the guest is player 1's puppet (never ready)
+		//and on the host is false whenever the thread parks on player 2
+		if ((Dungeon.hero.ready || CoopSession.itemUiOpen()) && !GameScene.cancel()) {
 			GameScene.selectItem(itemSelector);
 		}
 	}
@@ -275,6 +282,10 @@ public class QuickSlotButton extends Button {
 
 	public static void set(int slotNum, Item item){
 		Dungeon.quickslot.setSlot( slotNum , item );
+		//multiplayer fork (coop37, W1): on the guest this is player 2's
+		//display bar; the binding must reach his real sheet on the host
+		//(no-op offline and on the host)
+		CoopSession.guestQuickslotAssigned( slotNum, item );
 		Item.updateQuickslot();
 
 		//Remember if the player adds the waterskin as one of their first actions.

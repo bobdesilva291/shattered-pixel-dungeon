@@ -516,7 +516,7 @@ public class TimekeepersHourglass extends Artifact {
 					GLog.p( Messages.get(this, "maxlevel") );
 				else
 					GLog.i( Messages.get(this, "levelup") );
-				GameScene.pickUp(this, pos);
+				GameScene.pickUp( this, pos, hero ); //coop37 (W2): the picker
 				hero.spendAndNextOutsideAction(pickupDelay());
 				return true;
 			} else {

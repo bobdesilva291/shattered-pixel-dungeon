@@ -519,7 +519,7 @@ public class DriedRose extends Artifact {
 					GLog.i( Messages.get(this, "levelup") );
 
 				Sample.INSTANCE.play( Assets.Sounds.DEWDROP );
-				GameScene.pickUp(this, pos);
+				GameScene.pickUp( this, pos, hero ); //coop37 (W2): the picker
 				hero.spendAndNextOutsideAction(pickupDelay());
 				return true;
 

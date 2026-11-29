@@ -127,7 +127,7 @@ public class Item implements Bundlable {
 	public boolean doPickUp(Hero hero, int pos) {
 		if (collect( hero.belongings.backpack )) {
 			
-			GameScene.pickUp( this, pos );
+			GameScene.pickUp( this, pos, hero ); //coop37 (W2): the picker
 			Sample.INSTANCE.play( Assets.Sounds.ITEM );
 			hero.spendAndNextOutsideAction( pickupDelay() );
 			return true;

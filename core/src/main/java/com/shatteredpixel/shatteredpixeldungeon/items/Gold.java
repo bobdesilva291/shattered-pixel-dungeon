@@ -66,7 +66,7 @@ public class Gold extends Item {
 		Statistics.goldCollected += quantity;
 		Badges.validateGoldCollected();
 
-		GameScene.pickUp( this, pos );
+		GameScene.pickUp( this, pos, hero ); //coop37 (W2): the picker
 		//multiplayer fork (coop33, W4): over player 2 when it picked this up
 		com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.pickupChar(hero).sprite.showStatusWithIcon( CharSprite.NEUTRAL, Integer.toString(quantity), FloatingText.GOLD );
 		hero.spendAndNextOutsideAction( pickupDelay() );

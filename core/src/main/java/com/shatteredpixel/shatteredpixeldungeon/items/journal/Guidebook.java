@@ -52,7 +52,7 @@ public class Guidebook extends Item {
 		Document.ADVENTURERS_GUIDE.findPage(Document.GUIDE_ALCHEMY);
 		Document.ADVENTURERS_GUIDE.findPage(Document.GUIDE_DIEING);
 
-		GameScene.pickUpJournal(this, pos);
+		GameScene.pickUpJournal(this, pos, hero); //coop37 (W2): the picker
 		//we do this here so the pickup message appears before the tutorial text
 		GameLog.wipe();
 		GLog.i( Messages.capitalize(Messages.get(Hero.class, "you_now_have", name())) );

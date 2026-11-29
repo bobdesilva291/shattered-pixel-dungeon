@@ -86,7 +86,7 @@ public class LostBackpack extends Item {
 		Item.updateQuickslot();
 		Sample.INSTANCE.play( Assets.Sounds.DEWDROP );
 		hero.spendAndNextOutsideAction(pickupDelay());
-		GameScene.pickUp( this, pos );
+		GameScene.pickUp( this, pos, hero ); //coop37 (W2): the picker
 		com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.updateArmorSprite(hero.sprite);
 
 		Notes.remove(Notes.Landmark.LOST_PACK);

@@ -1085,6 +1085,10 @@ public class GameScene extends PixelScene {
 
 		super.update();
 
+		//multiplayer fork (coop37, W3): the guest's camera follows player
+		//2 (no-op unless guest in puppetMode)
+		CoopSession.guestCameraGuard();
+
 		//multiplayer fork (phase 3): keep the co-op queue display in
 		//sync with the session's queue state
 		if (coopStatusButton != null) {
@@ -1524,11 +1528,45 @@ public class GameScene extends PixelScene {
 	}
 	
 	public static void pickUp( Item item, int pos ) {
+		pickUp( item, pos, null );
+	}
+
+	//multiplayer fork (coop37, W2): picker = the Hero whose doPickUp ran
+	//(player 2's sheet for his pickups on the host, see PlayerAlly
+	//.tryPickUp / CoopSession.asAlly). Offline: vanilla, picker unused.
+	public static void pickUp( Item item, int pos, Hero picker ) {
+		if (CoopSession.active) {
+			CoopSession.pickupFx( item, pos, picker, false );
+			return;
+		}
 		if (scene != null) scene.toolbar.pickup( item, pos );
 	}
 
 	public static void pickUpJournal( Item item, int pos ) {
+		pickUpJournal( item, pos, null );
+	}
+
+	//coop37 (W2): same attribution rule as pickUp
+	public static void pickUpJournal( Item item, int pos, Hero picker ) {
+		if (CoopSession.active) {
+			CoopSession.pickupFx( item, pos, picker, true );
+			return;
+		}
 		if (scene != null) scene.menu.pickup( item, pos );
+	}
+
+	//coop37 (W2): one co-op pickup fly-to on THIS screen. partner null:
+	//the local player's own pickup (to the bag / journal button, as
+	//vanilla); else the partner's sprite, where the icon flies instead.
+	//item may be null (the guest's replay draws image + glow only).
+	public static void coopPickUpFx( Item item, int image, ItemSprite.Glowing glowing, int pos,
+	                                 com.watabou.noosa.Visual partner, boolean journal ) {
+		if (scene == null) return;
+		if (journal) {
+			scene.menu.coopPickup( item, image, glowing, pos, partner );
+		} else {
+			scene.toolbar.coopPickup( item, image, glowing, pos, partner );
+		}
 	}
 
 	public static void flashForDocument( Document doc, String page ){

@@ -59,7 +59,7 @@ public class Dewdrop extends Item {
 		if (flask != null && !flask.isFull()){
 
 			flask.collectDew( this );
-			GameScene.pickUp( this, pos );
+			GameScene.pickUp( this, pos, hero ); //coop37 (W2): the picker
 
 		} else {
 

@@ -129,7 +129,15 @@ public class StatusPane extends Component {
 
 			@Override
 			protected void onClick () {
-				Camera.main.panTo( Dungeon.hero.sprite.center(), 5f );
+				//multiplayer fork (coop37, W3): on the guest Dungeon.hero is player
+				//1's puppet: this panTo pulled the view onto him and dropped the
+				//follow (the guest camera steal). Follow player 2 instead.
+				com.watabou.noosa.Visual own = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.guestOwnSprite();
+				if (own != null) {
+					Camera.main.panFollow( own, 5f );
+				} else {
+					Camera.main.panTo( Dungeon.hero.sprite.center(), 5f );
+				}
 				GameScene.show( new WndHero() );
 			}
 			
@@ -187,7 +195,15 @@ public class StatusPane extends Component {
 
 			@Override
 			protected void onClick () {
-				Camera.main.panTo( Dungeon.hero.sprite.center(), 5f );
+				//multiplayer fork (coop37, W3): on the guest Dungeon.hero is player
+				//1's puppet: this panTo pulled the view onto him and dropped the
+				//follow (the guest camera steal). Follow player 2 instead.
+				com.watabou.noosa.Visual own = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.guestOwnSprite();
+				if (own != null) {
+					Camera.main.panFollow( own, 5f );
+				} else {
+					Camera.main.panTo( Dungeon.hero.sprite.center(), 5f );
+				}
 				GameScene.show( new WndHero() );
 			}
 		};

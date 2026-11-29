@@ -54,7 +54,11 @@ public class Pushing extends Actor {
 		this.to = to;
 		this.callback = null;
 
-		if (ch == Dungeon.hero){
+		//multiplayer fork (coop37, W3): same gate as HeroSprite's follows.
+		//Pushing is only constructed by the simulation, which never runs
+		//on the guest (puppetMode parks its actor thread), so this is
+		//defensive; host/offline (puppetMode false) unchanged
+		if (ch == Dungeon.hero && !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.puppetMode){
 			Camera.main.panFollow(ch.sprite, 20f);
 		}
 	}

@@ -54,6 +54,7 @@ import com.watabou.noosa.Game;
 import com.watabou.noosa.Gizmo;
 import com.watabou.noosa.Image;
 import com.watabou.noosa.PointerArea;
+import com.watabou.noosa.Visual;
 import com.watabou.noosa.ui.Component;
 import com.watabou.utils.Point;
 import com.watabou.utils.PointF;
@@ -123,7 +124,10 @@ public class Toolbar extends Component {
 					return;
 				}
 
-				if (Dungeon.hero != null && Dungeon.hero.ready && !GameScene.cancel()) {
+				//multiplayer fork (coop37, W1): the quickslot selector key
+				//follows the quickslot bar's gate (CoopSession.itemUiOpen);
+				//its use path already routes (routeItemAction below)
+				if (Dungeon.hero != null && (Dungeon.hero.ready || CoopSession.itemUiOpen()) && !GameScene.cancel()) {
 
 					String[] slotNames = new String[6];
 					Image[] slotIcons = new Image[6];
@@ -588,7 +592,10 @@ public class Toolbar extends Component {
 			quickslotsToShow = 3;
 			startingSlot = swappedQuickslots ? 3 : 0;
 			btnSwap.visible = true;
-			btnSwap.active = lastEnabled;
+			//multiplayer fork (coop37, W1): the quickslot tools take the
+			//item-tools state on every path (see update); offline it equals
+			//lastEnabled
+			btnSwap.active = lastItemToolsEnabled;
 			QuickSlotButton.lastVisible = 6;
 		} else {
 			startingSlot = 0;
@@ -600,7 +607,12 @@ public class Toolbar extends Component {
 
 		for (int i = 0; i < btnQuick.length; i++){
 			btnQuick[i].visible = i >= startingSlot && i <= endingSlot;
-			btnQuick[i].enable(btnQuick[i].visible && lastEnabled);
+			//multiplayer fork (coop37, W1): was lastEnabled (vanilla's
+			//hero.ready gate). On the guest Dungeon.hero is player 1's
+			//puppet, never ready, so every layout pass (guestAdoptSheet
+			//runs one per sheet sync) greyed the whole bar and the update
+			//loop never re-enabled it (its item-tools state hadn't changed)
+			btnQuick[i].enable(btnQuick[i].visible && lastItemToolsEnabled);
 			if (i < startingSlot || i > endingSlot){
 				btnQuick[i].setPos(btnQuick[i].left(), PixelScene.uiCamera.height);
 			}
@@ -754,7 +766,8 @@ public class Toolbar extends Component {
 			
 			for (Gizmo tool : members.toArray(new Gizmo[0])) {
 				if (tool instanceof Tool) {
-					boolean itemTool = tool instanceof QuickslotTool || tool == btnInventory;
+					//coop37 (W1): the slot swapper is quickslot UI too
+					boolean itemTool = tool instanceof QuickslotTool || tool == btnInventory || tool == btnSwap;
 					((Tool)tool).enable( itemTool ? itemTools : lastEnabled );
 				}
 			}
@@ -796,7 +809,17 @@ public class Toolbar extends Component {
 			btnInventory.centerX(),
 			btnInventory.centerY());
 	}
-	
+
+	//multiplayer fork (coop37, W2): a co-op pickup (see GameScene.coopPickUpFx).
+	//partner null: the local player's own, to the bag button as vanilla;
+	//else the partner's, to his sprite, never to the local bag
+	public void coopPickup( Item item, int image, ItemSprite.Glowing glowing, int cell, Visual partner ) {
+		pickedUp.coopReset( item, image, glowing, cell,
+			btnInventory.centerX(),
+			btnInventory.centerY(),
+			partner);
+	}
+
 	private static CellSelector.Listener informer = new CellSelector.Listener() {
 		@Override
 		public void onSelect( Integer cell ) {
@@ -1080,13 +1103,71 @@ public class Toolbar extends Component {
 			left = DURATION;
 			
 			scale.set( startScale = Camera.main.zoom / camera().zoom );
-			
+
+			target = null; //coop37 (W2)
 		}
-		
+
+		//multiplayer fork (coop37, W2): a co-op pickup. item may be null
+		//(the guest replays the host's pickups from image + glow only).
+		//target null: the local player's own pickup, flying to (endX,
+		//endY) exactly as reset() does. Otherwise the partner's pickup:
+		//the icon flies to his character's sprite, followed every frame
+		//(he and the camera may move), and shrinks away as vanilla's does.
+		private Visual target;
+
+		public void coopReset( Item item, int image, Glowing glowing, int cell, float endX, float endY, Visual target ) {
+			if (item != null) {
+				view( item );
+			} else {
+				view( image, glowing );
+			}
+
+			active =
+			visible =
+				true;
+
+			PointF tile = DungeonTerrainTilemap.raisedTileCenterToWorld(cell);
+			Point screen = Camera.main.cameraToScreen(tile.x, tile.y);
+			PointF start = camera().screenToCamera(screen.x, screen.y);
+
+			x = this.startX = start.x - width() / 2;
+			y = this.startY = start.y - width() / 2;
+
+			this.target = target;
+			if (target != null) {
+				PointF end = targetPoint();
+				endX = end.x;
+				endY = end.y;
+			}
+			this.endX = endX - width() / 2;
+			this.endY = endY - width() / 2;
+			left = DURATION;
+
+			scale.set( startScale = Camera.main.zoom / camera().zoom );
+		}
+
+		//the target sprite's center, in this sprite's (UI) camera
+		private PointF targetPoint() {
+			PointF c = target.center();
+			Point screen = Camera.main.cameraToScreen(c.x, c.y);
+			return camera().screenToCamera(screen.x, screen.y);
+		}
+
 		@Override
 		public void update() {
 			super.update();
-			
+
+			//coop37 (W2): follow the partner's sprite (null offline)
+			if (target != null && left > 0) {
+				if (target.parent == null) {
+					target = null;
+				} else {
+					PointF end = targetPoint();
+					endX = end.x - width() / 2;
+					endY = end.y - width() / 2;
+				}
+			}
+
 			if ((left -= Game.elapsed) <= 0) {
 				
 				visible =

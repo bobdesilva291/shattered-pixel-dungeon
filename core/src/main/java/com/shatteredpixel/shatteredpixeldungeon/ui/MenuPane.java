@@ -218,6 +218,18 @@ public class MenuPane extends Component {
 				btnJournal.centerY());
 	}
 
+	//multiplayer fork (coop37, W2): a co-op journal pickup (keys, pages),
+	//same attribution as Toolbar.coopPickup: partner null = the local
+	//player's own, to the journal button; else to the partner's sprite
+	public void coopPickup(Item item, int image, com.shatteredpixel.shatteredpixeldungeon.sprites.ItemSprite.Glowing glowing,
+	                       int cell, com.watabou.noosa.Visual partner) {
+		pickedUp.coopReset( item, image, glowing,
+				cell,
+				btnJournal.centerX(),
+				btnJournal.centerY(),
+				partner);
+	}
+
 	public void flashForPage( Document doc, String page ){
 		btnJournal.flashingDoc = doc;
 		btnJournal.flashingPage = page;
