@@ -318,6 +318,10 @@ public class Hero extends Char {
 
 		super.storeInBundle( bundle );
 
+		//multiplayer fork (coop34, W5): written only while downed, so
+		//every other save is byte-for-byte unchanged
+		if (coopDowned) bundle.put( COOP_DOWNED, true );
+
 		bundle.put( CLASS, heroClass );
 		bundle.put( SUBCLASS, subClass );
 		bundle.put( ABILITY, armorAbility );
@@ -340,6 +344,9 @@ public class Hero extends Char {
 	
 	@Override
 	public void restoreFromBundle( Bundle bundle ) {
+
+		//multiplayer fork (coop34, W5): false when absent
+		coopDowned = bundle.getBoolean( COOP_DOWNED );
 
 		lvl = bundle.getInt( LEVEL );
 		exp = bundle.getInt( EXPERIENCE );
@@ -888,8 +895,49 @@ public class Hero extends Char {
 		return coopSwingInFlight;
 	}
 
+	//multiplayer fork (coop34, W5): online co-op with the downed/revive
+	//option on. Set (host) when the hero "dies" while player 2 is alive:
+	//HP stays 0, so isAlive() is false and every alive-gated system
+	//(enemy targeting, regeneration, the commitment gate's dead-partner
+	//rule) treats him as out of the fight, while the run itself goes on
+	//(the run-lives checks consult CoopSession.heroDowned). Cleared by a
+	//revive. On the guest it mirrors the host's flag for the pose and
+	//input blocking.
+	private static final String COOP_DOWNED = "coop_downed";
+	private volatile boolean coopDowned = false;
+
+	public boolean coopDowned() {
+		return coopDowned;
+	}
+
+	public void coopSetDowned( boolean value ) {
+		coopDowned = value;
+	}
+
 	@Override
 	public boolean act() {
+
+		//multiplayer fork (coop34, W5): a downed hero does nothing. He
+		//holds a tick at a time (never parks: a park on him would freeze
+		//the world, and player 2 must keep moving to reach him) and keeps
+		//the host's view current around the body (spectating). Outside a
+		//downed-enabled session (a save loaded offline, the option off) a
+		//downed flag can't be honored and no revive is possible: the
+		//deferred death runs (never a resurrection, owner rule C1).
+		if (coopDowned) {
+			if (!CoopSession.downedActive()) {
+				CoopSession.downedFlagUnhonorable( this );
+				spend( TICK );
+				return true;
+			} else {
+				curAction = null;
+				ready = false;
+				coopSwingInFlight = false;
+				Dungeon.observe();
+				spend( TICK );
+				return true;
+			}
+		}
 
 		//coop33 run 4 (F2): an attack swing is still animating: park,
 		//touching nothing (no feed, no step), until onAttackComplete
@@ -1040,7 +1088,12 @@ public class Hero extends Char {
 
 				actResult = false;
 
-			} else if (CoopSession.active && !CoopSession.partnerCommitted( true )) {
+			} else if (CoopSession.active && !CoopSession.partnerCommitted( true )
+					//coop34 (W3): arriving at the stairs activates them at
+					//zero cost (actTransition), so that step is never held
+					//for the partner's commitment (see heroInputPoint)
+					&& !(curAction instanceof HeroAction.LvlTransition
+						&& CoopSession.transitionReadyAt( this, curAction.dst ))) {
 
 				//multiplayer fork (coop25): the step gate. The
 				//partner has nothing queued or in flight, so this
@@ -1121,6 +1174,10 @@ public class Hero extends Char {
 
 		} else if (curAction instanceof HeroAction.Alchemy) {
 			actResult = actAlchemy( (HeroAction.Alchemy)curAction );
+
+		} else if (curAction instanceof HeroAction.CoopRevive) {
+			//multiplayer fork (coop34, W5)
+			actResult = actCoopRevive( (HeroAction.CoopRevive)curAction );
 
 		} else {
 			actResult = false;
@@ -1289,6 +1346,16 @@ public class Hero extends Char {
 			AlchemistsToolkit.kitEnergy kit = buff(AlchemistsToolkit.kitEnergy.class);
 			if (kit != null && kit.isCursed()){
 				GLog.w( Messages.get(AlchemistsToolkit.class, "cursed"));
+				return false;
+			}
+
+			//multiplayer fork (coop34, W3): brewing is item use (it consumes
+			//and creates items in the shared inventory, through a scene of
+			//its own that halts the shared world while open), and item use
+			//is blocked for both players in a session. Player 2 never had
+			//it; this makes the alchemy pot symmetric (blocked for both).
+			//The notice stays on player 1's screen.
+			if (CoopSession.blockItemUse()) {
 				return false;
 			}
 
@@ -1659,6 +1726,28 @@ public class Hero extends Char {
 		}
 	}
 	
+	//multiplayer fork (coop34, W5): revive a downed player 2, the
+	//actOpenChest shape: from within 1 tile (or on the body's cell,
+	//co-occupancy) play operate; onOperateComplete revives and charges
+	//the chest's Key.TIME_TO_UNLOCK. Otherwise walk closer.
+	private boolean actCoopRevive( HeroAction.CoopRevive action ) {
+		int dst = action.dst;
+		if (!CoopSession.downedAllyAt( dst )) {
+			ready();
+			return false;
+		}
+		if (Dungeon.level.adjacent( pos, dst ) || pos == dst) {
+			path = null;
+			sprite.operate( dst );
+			return false;
+		} else if (getCloser( dst )) {
+			return true;
+		} else {
+			ready();
+			return false;
+		}
+	}
+
 	private boolean actTransition(HeroAction.LvlTransition action ) {
 		int stairs = action.dst;
 		LevelTransition transition = Dungeon.level.getTransition(stairs);
@@ -1861,6 +1950,10 @@ public class Hero extends Char {
 
 	@Override
 	public void damage( int dmg, Object src ) {
+		//multiplayer fork (coop34, W5): a downed body takes no damage and,
+		//above all, fires none of the interrupt funnels below (which
+		//would clear player 2's queue on every tick of a fire under it)
+		if (coopDowned) return;
 		if (buff(TimekeepersHourglass.timeStasis.class) != null
 				|| buff(TimeStasis.class) != null) {
 			return;
@@ -2107,7 +2200,10 @@ public class Hero extends Char {
 			else if (path.getLast() != target)
 				newPath = true;
 			else {
-				if (!Dungeon.level.passable[path.get(0)] || CoopSession.blockingCharAt(this, path.get(0)) != null) {
+				//multiplayer fork (coop34, W2): a visible trap the session
+				//lets the players path over is a valid next step
+				if ((!Dungeon.level.passable[path.get(0)] && !CoopSession.playerMayEnter(this, path.get(0)))
+						|| CoopSession.blockingCharAt(this, path.get(0)) != null) {
 					newPath = true;
 				}
 			}
@@ -2124,6 +2220,17 @@ public class Hero extends Char {
 				}
 
 				PathFinder.Path newpath = Dungeon.findPath(this, target, passable, fieldOfView, true);
+				//multiplayer fork (coop34, W2): no route without visible
+				//traps: in a session the player may take one over them
+				//(the trap triggers when stepped on); see
+				//CoopSession.playerMayEnter. Offline this never runs.
+				if (newpath == null && CoopSession.playerTrapPathing(this)) {
+					boolean[] overTraps = new boolean[len];
+					for (int i = 0; i < len; i++) {
+						overTraps[i] = (p[i] || CoopSession.playerMayPathOver(this, i, target)) && (v[i] || m[i]);
+					}
+					newpath = Dungeon.findPath(this, target, overTraps, fieldOfView, true);
+				}
 				//vanilla rejects a new path more than twice as long as
 				//the remaining old one (a walk whose route got blocked
 				//stops instead of taking a long detour). The old path
@@ -2236,7 +2343,14 @@ public class Hero extends Char {
 		Char ch = CoopSession.blockingCharAt( this, cell );
 		Heap heap = Dungeon.level.heaps.get( cell );
 
-		if (Dungeon.level.map[cell] == Terrain.ALCHEMY && cell != pos) {
+		//multiplayer fork (coop34, W5): a tap on player 2's downed body
+		//is a revive (player 2 is never a blocking char for the hero, so
+		//this is checked before anything else resolves the cell)
+		if (CoopSession.downedAllyAt( cell )) {
+
+			curAction = new HeroAction.CoopRevive( cell );
+
+		} else if (Dungeon.level.map[cell] == Terrain.ALCHEMY && cell != pos) {
 			
 			curAction = new HeroAction.Alchemy( cell );
 			
@@ -2473,6 +2587,13 @@ public class Hero extends Char {
 
 	@Override
 	public void die( Object cause ) {
+
+		//multiplayer fork (coop34, W5): with the downed/revive option on
+		//and player 2 alive, the hero is downed instead (no ankh use, no
+		//game over, no rankings entry); see CoopSession.tryDownHero
+		if (CoopSession.tryDownHero( this, cause )) {
+			return;
+		}
 		
 		curAction = null;
 
@@ -2786,6 +2907,16 @@ public class Hero extends Char {
 				}
 			}
 			
+		} else if (curAction instanceof HeroAction.CoopRevive) {
+
+			//multiplayer fork (coop34, W5): the revive lands at the end of
+			//the operate animation, like a chest opening
+			int body = curAction.dst;
+			if (Dungeon.level.distance( pos, body ) <= 1 && CoopSession.downedAllyAt( body )) {
+				CoopSession.revive( PlayerAlly.findAlly(), this );
+				spend( Key.TIME_TO_UNLOCK );
+			}
+
 		}
 		curAction = null;
 

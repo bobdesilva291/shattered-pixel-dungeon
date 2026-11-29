@@ -755,7 +755,10 @@ public class Toolbar extends Component {
 		//leaves Hero.ready false while the thread parks on player
 		//2's character, greys out the very button player 1 would
 		//press next.
-		if (CoopSession.inputOpenInAnyHeroState() && Dungeon.hero.isAlive()) {
+		//(coop34 W5: and while player 1 lies downed: on the guest the
+		//button is player 2's; on the host the downed hero's taps are
+		//refused with a notice by submitLocalInput)
+		if (CoopSession.inputOpenInAnyHeroState() && CoopSession.heroRunLives()) {
 			btnWait.enable(true);
 		}
 	}

@@ -102,7 +102,8 @@ public class AttackIndicator extends Tag {
 			active = true;
 			if (bg.width > 0 && sprite != null)sprite.visible = true;
 
-			if (Dungeon.hero.isAlive()) {
+			//(coop34 W5: the run goes on while player 1 lies downed)
+			if (Dungeon.hero.isAlive() || CoopSession.heroDowned()) {
 
 				enable(coopReady());
 
@@ -213,7 +214,8 @@ public class AttackIndicator extends Tag {
 		//for player 2's character, sent to the host like a tap on
 		//the enemy (never Hero.handle on the puppet hero)
 		if (CoopSession.puppetMode) {
-			if (enabled && lastTarget != null && Dungeon.hero.isAlive()) {
+			//(coop34 W5: a downed player 1 doesn't end player 2's turn)
+			if (enabled && lastTarget != null && CoopSession.heroRunLives()) {
 				CoopSession.submitLocalInput("CELL", lastTarget.pos);
 			}
 			return;
@@ -251,7 +253,8 @@ public class AttackIndicator extends Tag {
 	//the host's deltas instead, as BusyIndicator does
 	private static boolean coopReady() {
 		if (CoopSession.puppetMode) {
-			return Dungeon.hero.isAlive() && !CoopSession.guestBusy();
+			//(coop34 W5: the run goes on while player 1 lies downed)
+			return CoopSession.heroRunLives() && !CoopSession.guestBusy();
 		}
 		return Dungeon.hero.ready;
 	}

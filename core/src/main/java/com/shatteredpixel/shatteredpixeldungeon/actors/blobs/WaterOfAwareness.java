@@ -23,6 +23,8 @@ package com.shatteredpixel.shatteredpixeldungeon.actors.blobs;
 
 import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
+import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Awareness;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
@@ -72,6 +74,42 @@ public class WaterOfAwareness extends WellWater {
 		return true;
 	}
 	
+	//multiplayer fork (coop34, W3): player 2's drink. Everything this
+	//well does is shared state (the shared inventory is identified, the
+	//floor's secrets revealed, and the Awareness buff lives on the hero,
+	//whose view the item reveal uses), so it is the hero's effect,
+	//triggered from player 2's cell and credited to Player 2
+	@Override
+	protected boolean affectPlayer2( Char ally ) {
+
+		Sample.INSTANCE.play( Assets.Sounds.DRINK );
+		if (ally.sprite != null && emitter != null && emitter.parent != null) {
+			emitter.parent.add( new Identification( ally.sprite.center() ) );
+		}
+
+		Dungeon.hero.belongings.observe();
+
+		for (int i=0; i < Dungeon.level.length(); i++) {
+
+			int terr = Dungeon.level.map[i];
+			if ((Terrain.flags[terr] & Terrain.SECRET) != 0) {
+
+				Dungeon.level.discover( i );
+
+				if (Dungeon.level.heroFOV[i]) {
+					GameScene.discoverTile( i, terr );
+				}
+			}
+		}
+
+		Buff.affect( Dungeon.hero, Awareness.class, Awareness.DURATION );
+		Dungeon.observe();
+
+		GLog.p( CoopSession.attributed( true, Messages.get(this, "procced") ) );
+
+		return true;
+	}
+
 	@Override
 	protected Item affectItem( Item item, int pos ) {
 		if (item.isIdentified()) {

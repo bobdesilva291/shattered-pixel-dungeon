@@ -122,7 +122,8 @@ public class HeroSprite extends CharSprite {
 	@Override
 	public void idle() {
 		super.idle();
-		if (ch != null && ch.flying) {
+		//(coop34 W5: a downed hero holds the knocked-down pose)
+		if (ch != null && ch.flying && !CoopSession.isDownedBody( ch )) {
 			play( fly );
 		}
 	}

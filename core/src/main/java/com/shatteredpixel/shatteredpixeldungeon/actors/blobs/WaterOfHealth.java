@@ -23,6 +23,8 @@ package com.shatteredpixel.shatteredpixeldungeon.actors.blobs;
 
 import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
+import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Healing;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Hunger;
@@ -76,6 +78,30 @@ public class WaterOfHealth extends WellWater {
 		return true;
 	}
 	
+	//multiplayer fork (coop34, W3): player 2's drink. Heals and cures
+	//player 2 (its own HP and buffs); the hero-bound parts of the hero's
+	//drink (uncursing HIS equipment, satisfying HIS hunger) stay his
+	@Override
+	protected boolean affectPlayer2( Char ally ) {
+
+		if (!ally.isAlive()) return false;
+
+		Sample.INSTANCE.play( Assets.Sounds.DRINK );
+
+		PotionOfHealing.cure( ally );
+		ally.HP = ally.HT;
+		if (ally.sprite != null) {
+			ally.sprite.emitter().start(Speck.factory(Speck.HEALING), 0.4f, 4);
+			ally.sprite.showStatusWithIcon(CharSprite.POSITIVE, Integer.toString(ally.HT), FloatingText.HEALING);
+		}
+
+		CellEmitter.get( ally.pos ).start( ShaftParticle.FACTORY, 0.2f, 3 );
+
+		GLog.p( CoopSession.attributed( true, Messages.get(this, "procced") ) );
+
+		return true;
+	}
+
 	@Override
 	protected Item affectItem( Item item, int pos ) {
 		if (item instanceof Waterskin && !((Waterskin)item).isFull()) {

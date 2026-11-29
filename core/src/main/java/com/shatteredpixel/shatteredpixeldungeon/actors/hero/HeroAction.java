@@ -81,6 +81,16 @@ public class HeroAction {
 			this.dst = pot;
 		}
 	}
+
+	//multiplayer fork (coop34, W5): revive a downed player 2 (online
+	//co-op with the downed/revive option on). The chest shape: walk to
+	//within 1 tile, operate, the chest's cost. Only ever created by
+	//Hero.handle in a session.
+	public static class CoopRevive extends HeroAction {
+		public CoopRevive( int body ) {
+			this.dst = body;
+		}
+	}
 	
 	public static class Attack extends HeroAction {
 		public Char target;

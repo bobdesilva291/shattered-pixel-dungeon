@@ -576,7 +576,10 @@ public abstract class Mob extends Char {
 				if (!Dungeon.level.avoid[cell]){
 					return false;
 				}
-			} else {
+			//multiplayer fork (coop34, W2): player 2's character may step
+			//onto a visible trap (or well) in a session; false for every
+			//other mob and offline, so mobs keep vanilla avoidance
+			} else if (!CoopSession.playerMayEnter(this, cell)) {
 				return false;
 			}
 		}
@@ -686,6 +689,12 @@ public abstract class Mob extends Char {
 			if (newPath) {
 				//If we aren't hunting, always take a full path
 				PathFinder.Path full = Dungeon.findPath(this, target, Dungeon.level.passable, fieldOfView, true);
+				//multiplayer fork (coop34, W2): player 2 only, in a session:
+				//no trap-free route, so take one over visible traps
+				if (full == null && CoopSession.playerTrapPathing(this)) {
+					full = Dungeon.findPath(this, target,
+							CoopSession.withPlayerAvoidCells(this, Dungeon.level.passable, target), fieldOfView, true);
+				}
 				if (state != HUNTING && state != INVESTIGATING){
 					path = full;
 				} else {

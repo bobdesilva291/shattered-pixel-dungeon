@@ -524,6 +524,12 @@ public class GameScene extends PixelScene {
 		add( attack );
 
 		log = new GameLog();
+		//multiplayer fork (coop34, W4): GameLog's constructor REPLACES
+		//every GLog listener (Signal.replace), which detached the host's
+		//log-forwarding listener on every scene rebuild after the first
+		//(floor changes, window resizes); re-attach it right here so even
+		//the floor-entry lines below this point are forwarded
+		CoopSession.onGameLogCreated();
 		log.camera = uiCamera;
 		log.newLine();
 		add( log );
@@ -892,7 +898,9 @@ public class GameScene extends PixelScene {
 		fadeIn();
 
 		//re-show WndResurrect if needed
-		if (!Dungeon.hero.isAlive()){
+		//multiplayer fork (coop34, W5): not for a downed hero (online
+		//co-op): his run goes on until a revive or both players are down
+		if (!Dungeon.hero.isAlive() && !Dungeon.hero.coopDowned()){
 			//check if hero has an unblessed ankh
 			Ankh ankh = null;
 			for (Ankh i : Dungeon.hero.belongings.getAllItems(Ankh.class)){
@@ -1060,7 +1068,9 @@ public class GameScene extends PixelScene {
 			waterOfs = water.offsetY(); //re-assign to account for auto adjust
 		}
 
-		if (!Actor.processing() && Dungeon.hero.isAlive()) {
+		//multiplayer fork (coop34, W5): heroRunLives = alive, or downed
+		//with a revive possible (online co-op); offline exactly isAlive
+		if (!Actor.processing() && CoopSession.heroRunLives()) {
 			if (actorThread == null || !actorThread.isAlive()) {
 				
 				actorThread = new Thread() {

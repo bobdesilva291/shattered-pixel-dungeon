@@ -50,6 +50,7 @@ import com.shatteredpixel.shatteredpixeldungeon.sprites.PlayerAllySprite;
 import com.shatteredpixel.shatteredpixeldungeon.utils.GLog;
 import com.watabou.noosa.Camera;
 import com.watabou.noosa.audio.Sample;
+import com.watabou.utils.Bundle;
 import com.watabou.utils.PathFinder;
 import com.watabou.utils.Random;
 
@@ -89,8 +90,62 @@ public class PlayerAlly extends DirectableAlly {
 		return 5;
 	}
 
+	//***
+	// coop34 (W5): downed state (online co-op, downed/revive option on).
+	// A downed player 2 stays in level.mobs as its own body: HP 0 (so
+	// isAlive() is false: enemies ignore it, the hero's commitment gate
+	// counts it as committed like a dead partner), no orders, no acting,
+	// carried across floors by holdAllies like any DirectableAlly, saved
+	// with the level, and sent to the guest in snapshots plus the delta
+	// "down" section. A revive (CoopSession.revive) clears it.
+	//***
+
+	private static final String COOP_DOWNED = "coop_downed";
+	private volatile boolean downed = false;
+
+	public boolean isDowned() {
+		return downed;
+	}
+
+	public void setDowned(boolean value) {
+		downed = value;
+	}
+
+	//host: the downing itself (CoopSession.tryDownAlly): every order and
+	//in-flight flag goes, exactly as a death clears them
+	public void enterDowned() {
+		downed = true;
+		HP = 0;
+		targetCell = -1;
+		targetEnemy = null;
+		waitQueued = false;
+		awaitingInput = false;
+		interactKind = INTERACT_NONE;
+		interactTarget = null;
+		attackInFlight = false;
+		clearRequested = false;
+	}
+
+	@Override
+	public void storeInBundle(Bundle bundle) {
+		super.storeInBundle(bundle);
+		//only while downed: every other save/snapshot is unchanged
+		if (downed) bundle.put(COOP_DOWNED, true);
+	}
+
+	@Override
+	public void restoreFromBundle(Bundle bundle) {
+		super.restoreFromBundle(bundle);
+		downed = bundle.getBoolean(COOP_DOWNED);
+	}
+
 	@Override
 	public void die(Object cause) {
+		//coop34 (W5): with the downed/revive option on and player 1 alive,
+		//player 2 is downed instead of dying (see CoopSession.tryDownAlly)
+		if (CoopSession.tryDownAlly(this, cause)) {
+			return;
+		}
 		if (controlled) {
 			setControlled(false);
 		}
@@ -111,7 +166,12 @@ public class PlayerAlly extends DirectableAlly {
 		if (CoopSession.active && CoopSession.isHost() && !(cause instanceof Char)) {
 			GLog.n(Messages.get(PlayerAlly.class, "coop_died", CoopSession.playerName(true)));
 		}
+		downed = false;
 		super.die(cause);
+		//coop34 (W5): player 2 died for good while player 1 lay downed:
+		//no revive is possible any more, so the run ends now (the hero's
+		//deferred death runs: ankh, game over, rankings)
+		CoopSession.onAllyDied(cause);
 	}
 
 	//***
@@ -321,6 +381,11 @@ public class PlayerAlly extends DirectableAlly {
 	public static final int INTERACT_CHEST = 2;   //chest / locked / crystal chest / tomb / skeleton / remains: open from adjacent or on it
 	public static final int INTERACT_UNLOCK = 3;  //locked / crystal door, locked exit: unlock from adjacent
 	public static final int INTERACT_NPC = 4;     //an NPC: interact from adjacent instead of pathing onto it
+	//coop34 (W3): stairs / level transitions: walk there, then take the
+	//whole party to the next floor (CoopSession.allyActivateTransition)
+	public static final int INTERACT_TRANSITION = 5;
+	//coop34 (W5): a downed partner's body: revive from within 1 tile
+	public static final int INTERACT_REVIVE = 6;
 	private volatile int interactKind = INTERACT_NONE;
 	private volatile Char interactTarget = null;
 
@@ -434,6 +499,35 @@ public class PlayerAlly extends DirectableAlly {
 		Char ch = CoopSession.blockingCharAt(this, cell);
 		Heap heap = Dungeon.level.heaps.get(cell);
 
+		//coop34 (W5): a tap on the downed hero's body is a revive order
+		//(the hero is never a blocking char for player 2, so this is
+		//checked before anything else resolves the cell)
+		if (CoopSession.active && CoopSession.downedHeroAt(cell)) {
+			setCellOrder(cell, INTERACT_REVIVE, Dungeon.hero);
+			return true;
+		}
+
+		//coop34 (W3): stairs, with Hero.handle's own conditions for a
+		//LvlTransition (no visible enemies unless it is your own cell, an
+		//unlocked level, no plant on the cell, the depth-26+ rule).
+		//Checked before the own-cell branch, as Hero.handle checks the
+		//transition for cell == pos too (tapping the stairs you stand on)
+		//(a character on the cell, or a heap Hero.handle would take
+		//first, keeps precedence exactly as in Hero.handle)
+		boolean heapFirst = heap != null && (visibleEnemies.isEmpty() || cell == pos
+				|| (heap.type != Heap.Type.HEAP && heap.type != Heap.Type.FOR_SALE));
+		if (CoopSession.active && Dungeon.level.getTransition(cell) != null
+				&& (ch == null || ch == this)
+				&& !heapFirst
+				&& (visibleEnemies.isEmpty() || cell == pos)
+				&& !Dungeon.level.locked
+				&& !Dungeon.level.plants.containsKey(cell)
+				&& (Dungeon.depth < 26 || Dungeon.level.getTransition(cell).type
+					== com.shatteredpixel.shatteredpixeldungeon.levels.features.LevelTransition.Type.REGULAR_ENTRANCE)) {
+			setCellOrder(cell, INTERACT_TRANSITION, null);
+			return true;
+		}
+
 		if (cell == pos) {
 			//vanilla: a tap on your own cell picks up what is there
 			if (CoopSession.active && heap != null && heap.type == Heap.Type.HEAP && !heap.isEmpty()) {
@@ -508,6 +602,9 @@ public class PlayerAlly extends DirectableAlly {
 
 	@Override
 	public void damage(int dmg, Object src) {
+		//coop34 (W5): a downed body takes nothing and fires no interrupt
+		//(interruptMove would clear player 1's queue every tick)
+		if (downed) return;
 		super.damage(dmg, src);
 		//damage from non-attack sources (fire, traps, and so on) also
 		//interrupts, with the same exceptions Hero.damage makes
@@ -522,6 +619,22 @@ public class PlayerAlly extends DirectableAlly {
 
 	@Override
 	protected boolean act() {
+
+		//coop34 (W5): a downed player 2 does nothing: holds a tick at a
+		//time (never parks: the living player must keep moving). Outside a
+		//downed-enabled session the flag can't be honored (a save loaded
+		//offline) and no revive is possible: the deferred real death runs
+		//(never a resurrection, owner rule C1).
+		if (downed) {
+			if (!CoopSession.downedActive()) {
+				CoopSession.downedFlagUnhonorable(this);
+				return true;
+			} else {
+				awaitingInput = false;
+				spend(TICK);
+				return true;
+			}
+		}
 
 		//coop33 run 4 (F2): an attack swing is still animating. act()
 		//DOES run again mid-swing: every routed input wakes the party
@@ -592,7 +705,9 @@ public class PlayerAlly extends DirectableAlly {
 		//flight, time must pause: park here, order fields kept,
 		//so an in-flight order suspends at its step boundary and
 		//resumes when the hero queues again.
-		if (CoopSession.active && !CoopSession.partnerCommitted(false)) {
+		if (CoopSession.active && !CoopSession.partnerCommitted(false)
+				//coop34 (W3): activating a floor change costs no time
+				&& !CoopSession.allyFloorChangeReady(this)) {
 			awaitingInput = true;
 			if (CoopSession.isGuest() && sprite != null) {
 				Camera.main.panFollow(sprite, 5f);
@@ -681,9 +796,32 @@ public class PlayerAlly extends DirectableAlly {
 				//interaction once in reach, instead of stepping onto
 				//the cell (chests are passable: the old walk-on bug)
 				int kind = interactKind;
-				if (kind == INTERACT_CHEST || kind == INTERACT_UNLOCK || kind == INTERACT_NPC) {
+				//coop34 (W3): standing inside the tapped transition: take
+				//the party there (zero time, like the hero's actTransition)
+				if (kind == INTERACT_TRANSITION && CoopSession.transitionReadyAt(this, targetCell)) {
+					int cell = targetCell;
+					clearOrders();
+					if (CoopSession.allyActivateTransition(this, cell)) {
+						//the scene is switching: park, as the hero's
+						//actTransition does (returns false, spends nothing)
+						return false;
+					}
+					//refused (rooted, a level-specific refusal such as the
+					//surface without the amulet): the order is over
+					continue;
+				}
+				if (kind == INTERACT_CHEST || kind == INTERACT_UNLOCK || kind == INTERACT_NPC
+						|| kind == INTERACT_REVIVE) {
 					boolean inReach = Dungeon.level.adjacent(pos, targetCell)
-							|| (kind == INTERACT_CHEST && pos == targetCell);
+							|| ((kind == INTERACT_CHEST || kind == INTERACT_REVIVE) && pos == targetCell);
+					if (kind == INTERACT_REVIVE) {
+						//coop34 (W5): the body must still be a downed
+						//partner (revived or truly dead since: order over)
+						if (!CoopSession.downedHeroAt(targetCell)) {
+							clearOrders();
+							continue;
+						}
+					}
 					if (kind == INTERACT_NPC) {
 						Char t = interactTarget;
 						if (t == null || !t.isAlive()) {
@@ -730,7 +868,11 @@ public class PlayerAlly extends DirectableAlly {
 						spend(1 / speed());
 						boolean moved = moveSprite(oldPos, pos);
 						refreshVision();
-						if (pos == targetCell && interactKind != INTERACT_CHEST) {
+						//(coop34: a transition order activates on the next act,
+						//as the hero's does; a revive order never walks onto
+						//the cell it targets past the in-reach check)
+						if (pos == targetCell && interactKind != INTERACT_CHEST
+								&& interactKind != INTERACT_TRANSITION) {
 							targetCell = -1;
 							tryPickUp();
 						}
@@ -912,6 +1054,12 @@ public class PlayerAlly extends DirectableAlly {
 						Sample.INSTANCE.play(Assets.Sounds.UNLOCK);
 				}
 				GameScene.updateKeyDisplay();
+				//coop34 (W1): the hero's chest opening plays his operate
+				//animation (Hero.actOpenChest); player 2's played none, on
+				//either screen. CharSprite.operate forwards it to the guest
+				//(noteSpriteOperate); its completion only calls next(),
+				//harmless for an actor that isn't the parked one
+				if (sprite != null) sprite.operate(cell);
 				openHeap(heap);
 				return Key.TIME_TO_UNLOCK;
 			}
@@ -946,8 +1094,21 @@ public class PlayerAlly extends DirectableAlly {
 					return 0;
 				}
 				Sample.INSTANCE.play(Assets.Sounds.UNLOCK);
+				//coop34 (W1): the "doors unlocked by P2 show no animation"
+				//report. The hero's unlock plays his operate animation
+				//(Hero.actUnlock); player 2's played none on either
+				//screen. Forwarded to the guest by CharSprite.operate
+				if (sprite != null) sprite.operate(cell);
 				GameScene.updateKeyDisplay();
 				GameScene.updateMap(cell);
+				return Key.TIME_TO_UNLOCK;
+			}
+			case INTERACT_REVIVE: {
+				//coop34 (W5): the chest shape: operate animation, then
+				//the chest's cost (Key.TIME_TO_UNLOCK)
+				if (!CoopSession.downedHeroAt(cell)) return 0;
+				if (sprite != null) sprite.operate(cell);
+				CoopSession.revive(Dungeon.hero, this);
 				return Key.TIME_TO_UNLOCK;
 			}
 			case INTERACT_NPC: {

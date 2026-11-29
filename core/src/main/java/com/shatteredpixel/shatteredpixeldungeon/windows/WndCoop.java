@@ -38,10 +38,22 @@ public class WndCoop extends WndOptions {
 				"One player hosts a room and gets a code. The other player " +
 				"joins with that code. Once both players are in the room, " +
 				"the host starts a run as usual and the guest's game " +
-				"starts automatically.",
+				"starts automatically.\n\n" +
+				//coop34 (W5): the host's option, set before hosting
+				"Host option: when revives are on, a player who dies while " +
+				"their partner lives is downed instead, and the partner can " +
+				"revive them by tapping the body. The guest gets the host's " +
+				"setting.",
 				CoopSession.active
 						? new String[]{"End session"}
-						: new String[]{"Host a game", "Join a game"});
+						: new String[]{"Host a game", "Join a game", reviveOptionLabel()});
+	}
+
+	//coop34 (W5): the downed/revive toggle, shown on this setup window
+	//before the Host button is pressed (the setting is fixed for the
+	//session at room creation and sent to the guest in "start")
+	private static String reviveOptionLabel() {
+		return "Revives (host): " + (CoopSession.downedOptionChosen ? "ON" : "OFF");
 	}
 
 	private static String activeMessage() {
@@ -72,6 +84,11 @@ public class WndCoop extends WndOptions {
 			hostGame();
 		} else if (index == 1) {
 			joinGame();
+		} else if (index == 2) {
+			//coop34 (W5): flip the host option and show the window again
+			//(it has already hidden itself) with the new state
+			CoopSession.downedOptionChosen = !CoopSession.downedOptionChosen;
+			ShatteredPixelDungeon.scene().addToFront(new WndCoop());
 		}
 	}
 

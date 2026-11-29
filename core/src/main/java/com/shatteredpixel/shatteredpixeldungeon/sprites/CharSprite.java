@@ -27,6 +27,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
+import com.watabou.utils.RectF;
 import com.shatteredpixel.shatteredpixeldungeon.effects.DarkBlock;
 import com.shatteredpixel.shatteredpixeldungeon.effects.EmoIcon;
 import com.shatteredpixel.shatteredpixeldungeon.effects.Flare;
@@ -230,7 +231,30 @@ public class CharSprite extends MovieClip implements Tweener.Listener, MovieClip
 	}
 	
 	public void idle() {
+		//multiplayer fork (coop34, W5): a downed player character keeps
+		//its knocked-down pose; any idle() (a settle after a move, a
+		//refresh, the hero's ready()) would otherwise stand it up
+		if (ch != null && CoopSession.isDownedBody( ch )) {
+			coopShowDowned();
+			return;
+		}
 		play(idle);
+	}
+
+	//multiplayer fork (coop34, W5): the downed pose, the last frame of
+	//the death animation held with no animation running (so no
+	//completion handler runs: MobSprite's die completion would fade the
+	//sprite out and erase it). Undone by idle() once the flag clears.
+	public synchronized void coopShowDowned() {
+		RectF f = coopDownedFrame();
+		if (f == null) return;
+		curAnim = null;
+		frame( f );
+	}
+
+	protected RectF coopDownedFrame() {
+		if (die == null || die.frames == null || die.frames.length == 0) return null;
+		return die.frames[die.frames.length - 1];
 	}
 	
 	public void move( int from, int to ) {

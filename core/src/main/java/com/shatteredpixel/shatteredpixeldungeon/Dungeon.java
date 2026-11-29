@@ -721,7 +721,8 @@ public class Dungeon {
 	}
 	
 	public static void saveAll() throws IOException {
-		if (hero != null && (hero.isAlive() || WndResurrect.instance != null)) {
+		//multiplayer fork (coop34, W5): a downed hero's run is still on
+		if (hero != null && (hero.isAlive() || WndResurrect.instance != null || hero.coopDowned())) {
 			
 			Actor.fixTime();
 			updateLevelExplored();
@@ -899,6 +900,11 @@ public class Dungeon {
 	}
 	
 	public static void fail( Object cause ) {
+		//multiplayer fork (coop34, W5): a hero who went DOWN (online co-op,
+		//revive possible) has not failed the run: no rankings entry. If no
+		//revive is possible any more, CoopSession.onAllyDied clears the
+		//flag and calls this itself.
+		if (hero != null && hero.coopDowned()) return;
 		if (WndResurrect.instance == null) {
 			updateLevelExplored();
 			Statistics.gameWon = false;

@@ -562,7 +562,14 @@ public abstract class Char extends Actor {
 			}
 
 			if (!enemy.isAlive() && visibleFight) {
-				if (enemy == Dungeon.hero) {
+				if (enemy == Dungeon.hero && Dungeon.hero.coopDowned()) {
+
+					//multiplayer fork (coop34, W5): the hero went DOWN, not
+					//dead (online co-op, revive possible): no failure, no
+					//death badge, no "killed" line. CoopSession.tryDownHero
+					//already announced it on both screens.
+
+				} else if (enemy == Dungeon.hero) {
 					
 					if (this == Dungeon.hero) {
 						return true;
@@ -597,7 +604,9 @@ public abstract class Char extends Actor {
 			if (CoopSession.active && !enemy.isAlive()) {
 				if (this instanceof PlayerAlly && enemy != Dungeon.hero) {
 					GLog.i( Messages.capitalize(Messages.get(PlayerAlly.class, "coop_defeat", CoopSession.playerName(true), enemy.name())) );
-				} else if (enemy instanceof PlayerAlly && this != Dungeon.hero) {
+				} else if (enemy instanceof PlayerAlly && this != Dungeon.hero
+						//coop34 (W5): downed, not dead (announced by tryDownAlly)
+						&& !((PlayerAlly) enemy).isDowned()) {
 					GLog.n( Messages.capitalize(Messages.get(PlayerAlly.class, "coop_kill", name(), CoopSession.playerName(true))) );
 				}
 			}

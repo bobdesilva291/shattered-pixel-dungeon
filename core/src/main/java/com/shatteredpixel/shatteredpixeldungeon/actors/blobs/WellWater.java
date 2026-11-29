@@ -22,6 +22,9 @@
 package com.shatteredpixel.shatteredpixeldungeon.actors.blobs;
 
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
+import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
 import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.items.Item;
@@ -62,6 +65,13 @@ public abstract class WellWater extends Blob {
 			clear(pos);
 			return true;
 			
+		//multiplayer fork (coop34, W3): player 2 stepping into a well (in a
+		//session; coopPlayer2At is null offline) gets the well too
+		} else if (coopPlayer2At( pos ) != null && affectPlayer2( coopPlayer2At( pos ) )) {
+
+			clear(pos);
+			return true;
+
 		} else if ((heap = Dungeon.level.heaps.get( pos )) != null) {
 			
 			Item oldItem = heap.peek();
@@ -105,6 +115,21 @@ public abstract class WellWater extends Blob {
 	}
 	
 	protected abstract boolean affectHero( Hero hero );
+
+	//multiplayer fork (coop34, W3): player 2's character, alive and on
+	//this cell, in an online session; null otherwise (always offline)
+	private static Char coopPlayer2At( int pos ) {
+		if (!CoopSession.active) return null;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		return ally != null && ally.isAlive() && ally.pos == pos ? ally : null;
+	}
+
+	//multiplayer fork (coop34, W3): the well's effect for player 2;
+	//false = no effect (the default, e.g. a transmutation well acts on
+	//items only)
+	protected boolean affectPlayer2( Char ally ) {
+		return false;
+	}
 	
 	protected abstract Item affectItem( Item item, int pos );
 	

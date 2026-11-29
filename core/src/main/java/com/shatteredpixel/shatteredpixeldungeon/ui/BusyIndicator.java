@@ -44,7 +44,8 @@ public class BusyIndicator extends Image {
 			//ready flag stays false forever (a permanent spinner).
 			//The guest's spinner mirrors its own character instead:
 			//player 2's busy flag from the host's deltas.
-			visible = Dungeon.hero.isAlive() && CoopSession.guestBusy();
+			//(coop34 W5: also while player 1 lies downed)
+			visible = CoopSession.heroRunLives() && CoopSession.guestBusy();
 			return;
 		}
 		visible = Dungeon.hero.isAlive() && !Dungeon.hero.ready;

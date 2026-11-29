@@ -389,7 +389,9 @@ public abstract class Actor implements Bundlable {
 					current = null;
 				} else {
 					doNext = acting.act();
-					if (doNext && (Dungeon.hero == null || !Dungeon.hero.isAlive())) {
+					//multiplayer fork (coop34, W5): a downed hero (online
+					//co-op, revive possible) does not end the run
+					if (doNext && !CoopSession.heroRunLives()) {
 						doNext = false;
 						current = null;
 					}

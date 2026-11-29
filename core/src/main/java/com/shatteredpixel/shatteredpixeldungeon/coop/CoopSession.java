@@ -49,6 +49,8 @@ import com.shatteredpixel.shatteredpixeldungeon.items.rings.Ring;
 import com.shatteredpixel.shatteredpixeldungeon.items.scrolls.Scroll;
 import com.shatteredpixel.shatteredpixeldungeon.journal.Notes;
 import com.shatteredpixel.shatteredpixeldungeon.levels.Level;
+import com.shatteredpixel.shatteredpixeldungeon.levels.Terrain;
+import com.shatteredpixel.shatteredpixeldungeon.levels.features.LevelTransition;
 import com.shatteredpixel.shatteredpixeldungeon.levels.traps.Trap;
 import com.shatteredpixel.shatteredpixeldungeon.plants.Plant;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
@@ -166,6 +168,10 @@ public class CoopSession {
 
 	private static boolean partnerHintShown = false;
 
+	//coop34 (W3): the floor the host's last GameScene showed
+	private static int lastSceneDepth = -1;
+	private static int lastSceneBranch = -1;
+
 	public static void setListener(Listener l) {
 		listener = l;
 	}
@@ -192,6 +198,23 @@ public class CoopSession {
 			//loaded save's local play or an earlier guest session in
 			//this process) rerouted the host's viewer and keys
 			PlayerAlly.forceControlFlag(false);
+			//coop34 (W3): a new floor starts with empty queues. Cells
+			//are per-floor indices: a slotted order, or player 2's
+			//in-flight order fields (the ally object is carried across
+			//by holdAllies, fields and all), would otherwise walk toward
+			//the same index on the new map
+			if (Dungeon.depth != lastSceneDepth || Dungeon.branch != lastSceneBranch) {
+				lastSceneDepth = Dungeon.depth;
+				lastSceneBranch = Dungeon.branch;
+				synchronized (queueLock) {
+					slotHero = null;
+					slotAlly = null;
+					flightPrice[0] = flightPrice[1] = -1;
+					recomputeSlotTicksLocked();
+				}
+				PlayerAlly carried = PlayerAlly.findAlly();
+				if (carried != null) carried.clearOrders();
+			}
 		}
 
 		if (role == Role.GUEST) {
@@ -215,6 +238,9 @@ public class CoopSession {
 			//sent (the coop19/20 no-movement failure).
 			GameScene.ready();
 		}
+
+		//coop34 (W5): freshly built sprites take the downed pose
+		refreshDownedPoses();
 
 		if (role == Role.HOST) {
 			maybeStartGuestRun();
@@ -254,6 +280,9 @@ public class CoopSession {
 		intentionalClose = false;
 		partnerHintShown = false;
 		handshake = 1;
+		//coop34 (W5): the option the host chose before hosting holds for
+		//this whole session
+		downedEnabled = downedOptionChosen;
 		pendingOnCode = onCode;
 		pendingOnError = onError;
 		connectAsync(() -> netSend("{\"type\":\"create\"}"));
@@ -269,6 +298,9 @@ public class CoopSession {
 		intentionalClose = false;
 		partnerHintShown = false;
 		handshake = 2;
+		//coop34 (W5): the guest doesn't choose: off until the host's
+		//"start" message carries the host's setting
+		downedEnabled = false;
 		pendingOnError = onError;
 		final String room = code;
 		connectAsync(() -> netSend("{\"type\":\"join\",\"room\":\"" + esc(room) + "\"}"));
@@ -296,6 +328,7 @@ public class CoopSession {
 		handshake = 0;
 		connecting = false;
 		listener = null;
+		downedEnabled = false;
 		stopDeltaThread();
 		detachLogListener();
 		Sample.playListener = null;
@@ -536,6 +569,10 @@ public class CoopSession {
 				//the first floor snapshot and loads that as a puppet
 				//display (see applyFloor)
 				if (role != Role.GUEST || started) return;
+				//coop34 (W5): the host's downed/revive setting, session
+				//config for the session's life (absent from an older host:
+				//off, the coop33 behavior)
+				downedEnabled = "true".equals(jsonStr(line, "downed"));
 				started = true;
 				break;
 			}
@@ -626,7 +663,9 @@ public class CoopSession {
 	private static void sendStart() {
 		if (net == null || Dungeon.hero == null) return;
 		netSend("{\"type\":\"start\",\"heroClass\":\""
-				+ Dungeon.hero.heroClass.name() + "\"}");
+				+ Dungeon.hero.heroClass.name() + "\""
+				//coop34 (W5): the session's downed/revive setting
+				+ ",\"downed\":" + (downedEnabled ? "true" : "false") + "}");
 	}
 
 	//called from the guest's class-choice window: tells the host which
@@ -642,7 +681,8 @@ public class CoopSession {
 	public static void notePartnerTap() {
 		if (partnerHintShown) return;
 		partnerHintShown = true;
-		GLog.i("Each player controls only their own character.");
+		//coop34 (W4): input feedback, local to the key presser
+		localWarning("Each player controls only their own character.");
 	}
 
 	//***
@@ -868,7 +908,8 @@ public class CoopSession {
 	//first. Returns true when the caller must not proceed.
 	public static boolean blockItemUse() {
 		if (active) {
-			GLog.w("Item use isn't available in online play yet.");
+			//coop34 (W4): input feedback, local to the clicker
+			localWarning("Item use isn't available in online play yet.");
 			return true;
 		}
 		return false;
@@ -881,7 +922,8 @@ public class CoopSession {
 	//the whole session at their two dispatch funnels.
 	public static boolean blockAbilityUse() {
 		if (active) {
-			GLog.w("Abilities aren't available in online play yet.");
+			//coop34 (W4): input feedback, local to the clicker
+			localWarning("Abilities aren't available in online play yet.");
 			return true;
 		}
 		return false;
@@ -961,6 +1003,12 @@ public class CoopSession {
 	//receipt.
 	public static void submitLocalInput(String kind, int cell) {
 		if (!active) return;
+		//coop34 (W5): a downed player's map input is inert (camera and
+		//menus still work: they never come through here)
+		if (localDowned()) {
+			localWarning("You are down. Your partner can revive you.");
+			return;
+		}
 		if (role == Role.HOST) {
 			hostRouteInput(true, new Order(kind, cell));
 		} else if (role == Role.GUEST) {
@@ -1017,6 +1065,9 @@ public class CoopSession {
 	private static void hostRouteInput(boolean heroSide, Order o) {
 		if (!active || role != Role.HOST) return;
 		Char ch = heroSide ? Dungeon.hero : PlayerAlly.findAlly();
+		//coop34 (W5): a downed character takes no orders (the guest
+		//blocks its own input too; this covers an intent already in flight)
+		if (isDownedBody(ch)) return;
 		boolean inFlight = ch != null && ch.isAlive() && (heroSide
 				? ((Hero) ch).curAction != null
 				: ((PlayerAlly) ch).hasOrders());
@@ -1264,11 +1315,44 @@ public class CoopSession {
 				return INPUT_PARK;
 			}
 		}
+		//coop34 (W3): a floor change the hero can activate right now
+		//(he stands inside the tapped transition) is fed without the
+		//partner's commitment: activating stairs spends no time (vanilla
+		//actTransition switches the scene and charges nothing), so the
+		//metronome has nothing to meter, and the party moves together
+		//either way. Before coop34 this order sat in the slot until
+		//player 2 queued anything, so player 2's tap was what visibly
+		//took the party downstairs: "only P2 can use stairs".
+		boolean floorChangeBypass = false;
 		if (!partnerCommitted(true)) {
-			return INPUT_PARK;
+			Order peek;
+			synchronized (queueLock) {
+				peek = slotHero;
+			}
+			if (peek == null || !"CELL".equals(peek.kind) || !transitionReadyAt(hero, peek.cell)) {
+				return INPUT_PARK;
+			}
+			floorChangeBypass = true;
 		}
 		Order o = takeSlot(true);
 		if (o == null) return INPUT_PARK;
+		if (floorChangeBypass) {
+			hero.handle(o.cell);
+			if (!(hero.curAction instanceof HeroAction.LvlTransition)) {
+				//the tap resolved to something else (vanilla makes a tap
+				//on a transition cell a plain Move when enemies are in
+				//view and it isn't the hero's own cell): that does cost
+				//time, so it waits for the partner like any order
+				hero.curAction = null;
+				synchronized (queueLock) {
+					if (slotHero == null) slotHero = o;
+					recomputeSlotTicksLocked();
+				}
+				return INPUT_PARK;
+			}
+			priceInFlight(true, hero, o);
+			return INPUT_FED;
+		}
 		if ("WAIT".equals(o.kind)) {
 			//coop33 run 4 (F5): priced through the one shared path, as
 			//allyInputPoint does for player 2's wait; priced before
@@ -1314,6 +1398,29 @@ public class CoopSession {
 			}
 		}
 		if (!partnerCommitted(false)) {
+			//coop34 (W3): the mirror of heroInputPoint's zero-time floor
+			//change: player 2 standing inside the tapped transition
+			//activates it without waiting for player 1
+			Order peek;
+			synchronized (queueLock) {
+				peek = slotAlly;
+			}
+			if (peek == null || !"CELL".equals(peek.kind) || !transitionReadyAt(ally, peek.cell)) {
+				return INPUT_PARK;
+			}
+			Order o = takeSlot(false);
+			if (o == null) return INPUT_PARK;
+			if (ally.handleCell(o.cell) && ally.interactKind() == PlayerAlly.INTERACT_TRANSITION) {
+				priceInFlight(false, ally, o);
+				return INPUT_FED;
+			}
+			//resolved to a time-costing order (a plain move): it waits
+			//for player 1 like any other order
+			ally.clearOrders();
+			synchronized (queueLock) {
+				if (slotAlly == null) slotAlly = o;
+				recomputeSlotTicksLocked();
+			}
 			return INPUT_PARK;
 		}
 		Order o = takeSlot(false);
@@ -1347,6 +1454,366 @@ public class CoopSession {
 		GLog.w((heroSide ? "Player 1" : "Player 2")
 				+ "'s order couldn't start. Waiting for "
 				+ (heroSide ? "Player 1" : "Player 2") + " to queue again.");
+	}
+
+	//***
+	// coop34 (W2): the players may path onto and over visible traps
+	//***
+
+	//Vanilla marks visible traps (and wells, and chasms) AVOID and NOT
+	//passable. The hero may step onto such a cell only from right beside
+	//it (Hero.getCloser's adjacent branch) and never paths through one;
+	//a mob never enters one at all (Mob.cellIsPathable). So a room
+	//floored with visible traps could not be crossed by either player:
+	//the hero's tap on the chest fizzled for want of a trap-free path
+	//and player 2 could not even step onto the first trap. The owner's
+	//rule (coop34): "I should be able to step on a trap if I want to."
+	//In a session, for the two player characters ONLY: an AVOID cell
+	//that is not a pit (chasm stays unwalkable by design) and not solid
+	//may be entered, and pathing falls back to a route over such cells
+	//when no route without them exists (a trap-free route is still
+	//preferred). Stepping on a trap triggers it the normal way
+	//(Level.occupyCell -> pressCell). Mobs keep vanilla avoidance.
+	public static boolean playerTrapPathing(Char ch) {
+		return active && (ch instanceof Hero || ch instanceof PlayerAlly);
+	}
+
+	public static boolean playerMayEnter(Char ch, int cell) {
+		Level level = Dungeon.level;
+		if (level == null || cell < 0 || cell >= level.length() || !playerTrapPathing(ch)) return false;
+		return level.avoid[cell] && !level.pit[cell] && !level.solid[cell];
+	}
+
+	//a cell a player's route may cross. A well is AVOID too, but
+	//stepping into one USES it (Level.pressCell -> WellWater.affectCell),
+	//so a route never passes THROUGH a well: it may only end on one
+	//(the player tapped the well itself). Traps are crossed freely.
+	public static boolean playerMayPathOver(Char ch, int cell, int target) {
+		if (!playerMayEnter(ch, cell)) return false;
+		return cell == target || Dungeon.level.map[cell] != Terrain.WELL;
+	}
+
+	//base passability plus the AVOID cells a player's route to target
+	//may cross (a fresh array; base is untouched)
+	public static boolean[] withPlayerAvoidCells(Char ch, boolean[] base, int target) {
+		boolean[] out = base.clone();
+		for (int i = 0; i < out.length; i++) {
+			if (!out[i] && playerMayPathOver(ch, i, target)) out[i] = true;
+		}
+		return out;
+	}
+
+	//***
+	// coop34 (W5): downed / revive (owner feature, session option)
+	//***
+
+	//the HP a revived player gets back: exactly 1, flat (owner decision,
+	//Nov 28 2026). One named constant for the owner to retune.
+	public static final int COOP_REVIVE_HP = 1;
+
+	//the host's choice on the co-op setup window (WndCoop), made BEFORE
+	//hosting; remembered for the app's life, default off. Copied into
+	//downedEnabled when a room is created.
+	public static volatile boolean downedOptionChosen = false;
+
+	//the session's setting, fixed for the session's life: the host's
+	//choice at room creation, sent to the guest in the "start" message.
+	//Off (and offline): behavior is exactly coop33.
+	private static volatile boolean downedEnabled = false;
+
+	public static boolean downedActive() {
+		return active && downedEnabled;
+	}
+
+	//the hero is a downed body right now (any role; false offline unless
+	//a downed save was loaded, which Hero.act then stands up)
+	public static boolean heroDowned() {
+		Hero hero = Dungeon.hero;
+		return hero != null && hero.coopDowned();
+	}
+
+	//whether the run is still alive for the engine's "is the hero alive"
+	//checks that decide whether the game goes on (actor loop, actor
+	//thread start, save): alive, or downed
+	public static boolean heroRunLives() {
+		Hero hero = Dungeon.hero;
+		return hero != null && (hero.isAlive() || hero.coopDowned());
+	}
+
+	//a player character currently lying downed (sprite pose, guards)
+	public static boolean isDownedBody(Char ch) {
+		if (ch instanceof Hero) return ((Hero) ch).coopDowned();
+		if (ch instanceof PlayerAlly) return ((PlayerAlly) ch).isDowned();
+		return false;
+	}
+
+	//player 2's downed body is on this cell (the hero's revive target)
+	public static boolean downedAllyAt(int cell) {
+		if (!active || cell < 0) return false;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		return ally != null && ally.isDowned() && ally.pos == cell;
+	}
+
+	//the hero's downed body is on this cell (player 2's revive target)
+	public static boolean downedHeroAt(int cell) {
+		if (!active || cell < 0) return false;
+		Hero hero = Dungeon.hero;
+		return hero != null && hero.coopDowned() && hero.pos == cell;
+	}
+
+	//whether the local player's own character is downed (input is inert
+	//for them, camera and menus excepted)
+	private static boolean localDowned() {
+		if (role == Role.GUEST) {
+			PlayerAlly ally = PlayerAlly.findAlly();
+			return ally != null && ally.isDowned();
+		}
+		return heroDowned();
+	}
+
+	//Hero.die, host actor thread: down the hero instead of killing him
+	//when the option is on and player 2 is alive (a revive is possible).
+	//Returns true when downed (the caller skips the whole death: no ankh,
+	//no game over, no rankings entry; Dungeon.fail is guarded too).
+	public static boolean tryDownHero(Hero hero, Object cause) {
+		if (!downedActive() || role != Role.HOST || hero == null || hero.coopDowned()) return false;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally == null || !ally.isAlive() || ally.isDowned()) return false;
+		hero.HP = 0;
+		hero.coopSetDowned(true);
+		hero.interrupt();
+		heroAbilityInFlight = false;
+		pendingHeroAbility = null;
+		synchronized (queueLock) {
+			slotHero = null;
+			flightPrice[0] = -1;
+			recomputeSlotTicksLocked();
+		}
+		//per-player spill: the hero's own inventory (the backpack he carries)
+		spillOwnItems(hero);
+		if (hero.sprite != null) hero.sprite.coopShowDowned();
+		GLog.n(playerName(false) + " is down! " + playerName(true)
+				+ " can revive them: tap the body.");
+		wakeDeltaThread();
+		return true;
+	}
+
+	//PlayerAlly.die, host actor thread: the mirror for player 2, when
+	//the option is on and the hero is alive
+	public static boolean tryDownAlly(PlayerAlly ally, Object cause) {
+		if (!downedActive() || role != Role.HOST || ally == null || ally.isDowned()) return false;
+		Hero hero = Dungeon.hero;
+		if (hero == null || !hero.isAlive() || hero.coopDowned()) return false;
+		ally.enterDowned();
+		synchronized (queueLock) {
+			slotAlly = null;
+			flightPrice[1] = -1;
+			recomputeSlotTicksLocked();
+		}
+		//per-player spill (owner rule, Nov 28 2026): a downed player drops
+		//THEIR OWN items only. Player 2 has no personal inventory yet, so
+		//player 2 downed drops nothing (see spillOwnItems)
+		spillOwnItems(ally);
+		if (ally.sprite != null) ally.sprite.coopShowDowned();
+		GLog.n(playerName(true) + " is down! " + playerName(false)
+				+ " can revive them: tap the body.");
+		wakeDeltaThread();
+		return true;
+	}
+
+	//PlayerAlly.die (a real death), host actor thread: if the hero lies
+	//downed, no revive is possible any more, so his deferred death runs
+	//now: the vanilla Hero.die (ankh, game over, run deletion) and the
+	//rankings entry Dungeon.fail would have made when he went down
+	public static void onAllyDied(Object cause) {
+		if (!active || role != Role.HOST) return;
+		Hero hero = Dungeon.hero;
+		if (hero == null || !hero.coopDowned()) return;
+		hero.coopSetDowned(false);
+		GLog.n(playerName(true) + " fell too. No one is left to revive "
+				+ playerName(false) + ".");
+		hero.die(cause);
+		if (!hero.isAlive()) {
+			Dungeon.fail(cause);
+		}
+	}
+
+	//the revive itself, host actor thread (from the hero's operate
+	//completion or player 2's interaction): back on their feet at exactly
+	//COOP_REVIVE_HP. Only ever with the option on and a living, standing
+	//reviver: with the option off (or offline) nothing can resurrect a
+	//player through here (a downed flag that can't be honored goes to
+	//downedFlagUnhonorable instead, which is a real death)
+	public static void revive(Char body, Char reviver) {
+		if (body == null || reviver == null || !downedActive()) return;
+		if (!reviver.isAlive() || isDownedBody(reviver) || !isDownedBody(body)) return;
+		if (body instanceof Hero) {
+			((Hero) body).coopSetDowned(false);
+		} else if (body instanceof PlayerAlly) {
+			((PlayerAlly) body).setDowned(false);
+		} else {
+			return;
+		}
+		body.HP = Math.min(body.HT, COOP_REVIVE_HP);
+		//buffs that switch themselves off on a target that isn't alive
+		//(Hunger and Regeneration diactivate() at HP 0) would never act
+		//again: wake every diactivated buff (a passive buff just
+		//diactivates itself once more on its next act, harmlessly)
+		for (Buff b : body.buffs()) {
+			if (b.cooldown() > 1_000_000f) b.timeToNow();
+		}
+		if (body.sprite != null) body.sprite.idle();
+		GLog.p(playerName(body instanceof PlayerAlly) + " was revived by "
+				+ playerName(reviver instanceof PlayerAlly) + "!");
+		wakeDeltaThread();
+	}
+
+	//a downed flag found where it can't be honored (Hero.act /
+	//PlayerAlly.act with the option off or offline: a downed save loaded
+	//outside a downed-enabled session, or the session ending while a
+	//player lies downed). No revive is possible, so the deferred death
+	//runs, exactly as coop33 would have run it: the hero's vanilla die
+	//(ankh, game over) plus the rankings entry; player 2's real death.
+	//Never a resurrection (owner rule C1). Actor thread.
+	public static void downedFlagUnhonorable(Char body) {
+		if (body instanceof Hero) {
+			Hero hero = (Hero) body;
+			if (!hero.coopDowned()) return;
+			hero.coopSetDowned(false);
+			//the original cause is not saved; the rankings line falls back
+			//to "killed by something" (Rankings.Record.desc)
+			hero.die(CoopSession.class);
+			if (!hero.isAlive()) {
+				Dungeon.fail(CoopSession.class);
+			}
+		} else if (body instanceof PlayerAlly) {
+			PlayerAlly ally = (PlayerAlly) body;
+			if (!ally.isDowned()) return;
+			ally.setDowned(false);
+			ally.die(CoopSession.class);
+		}
+	}
+
+	//the downing's item spill, keyed to the downed character's OWN
+	//inventory (owner rule, Nov 28 2026): the hero spills the backpack he
+	//carries; player 2 has no personal inventory yet, so player 2 spills
+	//nothing. When player 2 gets an inventory, add its branch here and
+	//nothing else changes. The vanilla death-drop shape (Hero.reallyDie:
+	//free passable cells around the body, shuffled) extended to drop
+	//EVERYTHING top-level (bags with what they hold): one item per cell,
+	//wrapping round when there are more items than cells. Equipped items
+	//stay equipped. Host actor thread.
+	private static void spillOwnItems(Char body) {
+		if (!(body instanceof Hero)) return; //player 2: no own inventory yet
+		Hero hero = (Hero) body;
+		Level level = Dungeon.level;
+		int pos = hero.pos;
+		if (level == null || pos < 0) return;
+		ArrayList<Item> items = new ArrayList<>(hero.belongings.backpack.items);
+		if (items.isEmpty()) return;
+		ArrayList<Integer> cells = new ArrayList<>();
+		for (int ofs : PathFinder.NEIGHBOURS8) {
+			int c = pos + ofs;
+			if (c >= 0 && c < level.length() && level.passable[c] && !level.pit[c]
+					&& level.heaps.get(c) == null) {
+				cells.add(c);
+			}
+		}
+		Collections.shuffle(cells);
+		if (cells.isEmpty()) cells.add(pos);
+		int i = 0;
+		for (Item item : items) {
+			//detachAll answers this only when it found the item; an item
+			//that the backpack has meanwhile tucked into a bag already
+			//spilled (Bag.grabItems after an earlier detach) is not dropped
+			//a second time
+			if (!hero.belongings.backpack.contains(item)) continue;
+			Item detached = item.detachAll(hero.belongings.backpack);
+			if (detached == null) continue;
+			int cell = cells.get(i++ % cells.size());
+			Heap heap = level.drop(detached, cell);
+			if (heap != null && heap.sprite != null) heap.sprite.drop(pos);
+		}
+	}
+
+	//re-applies the downed pose to freshly built sprites (each scene
+	//build: a floor change, a snapshot on the guest); render thread
+	private static void refreshDownedPoses() {
+		Hero hero = Dungeon.hero;
+		if (hero != null && hero.coopDowned() && hero.sprite != null) {
+			hero.sprite.coopShowDowned();
+		}
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally != null && ally.isDowned() && ally.sprite != null) {
+			ally.sprite.coopShowDowned();
+		}
+	}
+
+	//***
+	// coop34 (W3): floor changes, instigated by either player
+	//***
+
+	//whether ch stands inside the transition that covers cell, on an
+	//unlocked level: the state in which vanilla's actTransition
+	//activates the stairs at once (zero time). Host actor thread.
+	public static boolean transitionReadyAt(Char ch, int cell) {
+		Level level = Dungeon.level;
+		if (!active || ch == null || level == null || cell < 0 || cell >= level.length()) return false;
+		if (level.locked) return false;
+		LevelTransition t = level.getTransition(cell);
+		return t != null && t.inside(ch.pos);
+	}
+
+	//PlayerAlly.act's step gate: player 2 may activate a floor change
+	//without player 1's commitment (zero time, see heroInputPoint),
+	//either an in-flight transition order that has arrived, or a
+	//slotted one it can activate where it stands
+	public static boolean allyFloorChangeReady(PlayerAlly ally) {
+		if (!active || ally == null) return false;
+		if (ally.hasOrders()) {
+			return ally.interactKind() == PlayerAlly.INTERACT_TRANSITION
+					&& transitionReadyAt(ally, ally.inFlightTargetCell());
+		}
+		Order peek;
+		synchronized (queueLock) {
+			peek = slotAlly;
+		}
+		return peek != null && "CELL".equals(peek.kind) && transitionReadyAt(ally, peek.cell);
+	}
+
+	//player 2 activates the floor change it is standing in, for the whole
+	//party: the vanilla activation (Level.activateTransition) with the
+	//hero as the traveller, exactly what the hero's own actTransition
+	//calls, so the party-together rule is vanilla's: the hero arrives at
+	//the new floor's entry and Mob.holdAllies/restoreAllies carries
+	//player 2's character (a DirectableAlly, carried from anywhere on the
+	//floor) to his side. Player 1's in-flight action and both slots end
+	//here: the party is leaving. Host actor thread, from PlayerAlly.act.
+	//Returns true when the scene switch was started.
+	public static boolean allyActivateTransition(PlayerAlly ally, int cell) {
+		Hero hero = Dungeon.hero;
+		Level level = Dungeon.level;
+		if (!isHost() || hero == null || level == null || !transitionReadyAt(ally, cell)) return false;
+		if (ally.rooted) {
+			//vanilla's rooted hero at the stairs: shake, nothing happens
+			com.shatteredpixel.shatteredpixeldungeon.scenes.PixelScene.shake(1, 1f);
+			return false;
+		}
+		LevelTransition t = level.getTransition(cell);
+		hero.interrupt();
+		synchronized (queueLock) {
+			slotHero = null;
+			slotAlly = null;
+			flightPrice[0] = flightPrice[1] = -1;
+			recomputeSlotTicksLocked();
+		}
+		boolean switching = level.activateTransition(hero, t);
+		if (switching) {
+			GLog.i(playerName(true) + " took the party "
+					+ (InterlevelScene.mode == InterlevelScene.Mode.ASCEND ? "up" : "down")
+					+ " the stairs.");
+		}
+		return switching;
 	}
 
 	//releases whichever character is parked, if any: next() is a
@@ -1580,8 +2047,14 @@ public class CoopSession {
 				|| fromCell >= Dungeon.level.length() || cell >= Dungeon.level.length()) {
 			return 0;
 		}
-		int[] dist = bfsDistances(ch, fromCell, cell);
+		int[] dist = bfsDistances(ch, fromCell, cell, false);
 		int steps = stepsTo(dist, cell);
+		//coop34 (W2): the players' pathing falls back to a route over
+		//visible traps when there is no trap-free one; price the same way
+		if (steps < 0 && playerTrapPathing(ch)) {
+			dist = bfsDistances(ch, fromCell, cell, true);
+			steps = stepsTo(dist, cell);
+		}
 		Char target = blockingCharAt(ch, cell);
 		if (target != null && target != ch && target.alignment == Char.Alignment.ENEMY) {
 			return walkCost(ch, fromCell, cell, steps) + attackTime(ch);
@@ -1591,6 +2064,12 @@ public class CoopSession {
 		//chests open from beside (one step fewer) for
 		//Key.TIME_TO_UNLOCK, locked doors likewise, a plain item costs
 		//its pickup delay on arrival
+		//coop34 (W5): a revive is the chest shape (from beside, plus the
+		//chest's charge)
+		if (cell != fromCell && (downedAllyAt(cell) || downedHeroAt(cell))) {
+			int s = dist[cell] > 0 ? dist[cell] - 1 : steps;
+			return walkCost(ch, fromCell, cell, s) + com.shatteredpixel.shatteredpixeldungeon.items.keys.Key.TIME_TO_UNLOCK;
+		}
 		Heap heap = Dungeon.level.heaps.get(cell);
 		int map = Dungeon.level.map[cell];
 		if (cell != fromCell && heap != null && heap.type != Heap.Type.HEAP && heap.type != Heap.Type.FOR_SALE) {
@@ -1655,13 +2134,13 @@ public class CoopSession {
 	//paths only through explored floor (as its getCloser builds
 	//it), mobs path anywhere passable, and other characters block
 	//their cells.
-	private static int[] bfsDistances(Char ch, int from, int targetCell) {
+	private static int[] bfsDistances(Char ch, int from, int targetCell, boolean overAvoid) {
 		Level level = Dungeon.level;
 		int len = level.length();
 		int width = level.width();
 		boolean[] passable = new boolean[len];
 		for (int i = 0; i < len; i++) {
-			passable[i] = level.passable[i]
+			passable[i] = (level.passable[i] || (overAvoid && playerMayPathOver(ch, i, targetCell)))
 					&& (!(ch instanceof Hero) || level.visited[i] || level.mapped[i]);
 		}
 		for (Char other : Actor.chars()) {
@@ -1820,6 +2299,8 @@ public class CoopSession {
 	private static final HashMap<Integer, String> shadowTraps = new HashMap<>();
 	private static final HashMap<String, String> shadowBlobs = new HashMap<>();
 	private static int shadowAllyBusy = -1;
+	//coop34 (W5): the downed flags as last sent, "hero,ally" (0/1)
+	private static String shadowDown = null;
 	//coop33 (W9): explored memory (Level.visited / mapped) as last
 	//sent. Both only ever go false -> true within a floor, so the
 	//delta carries newly explored cells only. Null = resend all.
@@ -1927,6 +2408,12 @@ public class CoopSession {
 			}
 		}
 		return sb.toString();
+	}
+
+	//coop34 (W5): "hero,ally" downed flags, 0/1
+	private static String downSignature() {
+		PlayerAlly ally = PlayerAlly.findAlly();
+		return (heroDowned() ? "1" : "0") + "," + (ally != null && ally.isDowned() ? "1" : "0");
 	}
 
 	//whether player 2's character has an action in flight, the
@@ -2126,6 +2613,7 @@ public class CoopSession {
 			shadowTraps.clear();
 			shadowBlobs.clear();
 			shadowAllyBusy = -1;
+			shadowDown = null;
 			shadowVisited = null;
 			shadowMapped = null;
 			shadowMap = null;
@@ -2161,6 +2649,8 @@ public class CoopSession {
 			shadowTraps.putAll(currentTraps());
 			shadowBlobs.putAll(currentBlobs());
 			shadowHeroSig = heroStateSignature();
+			//coop34 (W5): the snapshot's hero and ally bundles carry it
+			shadowDown = downSignature();
 			//coop33 (W9): the level bundle carries visited/mapped
 			shadowVisited = Dungeon.level.visited.clone();
 			shadowMapped = Dungeon.level.mapped.clone();
@@ -2229,6 +2719,7 @@ public class CoopSession {
 		StringBuilder visNew = new StringBuilder();
 		StringBuilder mapNew = new StringBuilder();
 		String busy = null;
+		String down = null;
 		String heroState = null;
 		String qHero = fmt2(totalTicks(true));
 		String qAlly = fmt2(totalTicks(false));
@@ -2387,6 +2878,13 @@ public class CoopSession {
 				busy = Integer.toString(allyBusy);
 			}
 
+			//coop34 (W5): downed flags
+			String downSig = downSignature();
+			if (!downSig.equals(shadowDown)) {
+				shadowDown = downSig;
+				down = downSig;
+			}
+
 			//coop33 (W9): explored memory is shared. The host's
 			//Dungeon.observe only explores from the hero, so first
 			//fold in what player 2's character currently sees (its
@@ -2495,7 +2993,7 @@ public class CoopSession {
 				&& cells == null && heroState == null && buffs.length() == 0
 				&& logs.isEmpty() && sounds.isEmpty() && attacks.isEmpty() && !qChanged
 				&& emo.length() == 0 && plants.length() == 0 && traps.length() == 0
-				&& blobs.length() == 0 && busy == null
+				&& blobs.length() == 0 && busy == null && down == null
 				&& visNew.length() == 0 && mapNew.length() == 0
 				&& spriteStates.isEmpty() && texts.isEmpty()) {
 			return;
@@ -2516,6 +3014,7 @@ public class CoopSession {
 		if (traps.length() > 0) msg.append(",\"traps\":[").append(traps).append(']');
 		if (blobs.length() > 0) msg.append(",\"blobs\":[").append(blobs).append(']');
 		if (busy != null) msg.append(",\"busy\":[").append(busy).append(']');
+		if (down != null) msg.append(",\"down\":[").append(down).append(']');
 		if (visNew.length() > 0 || mapNew.length() > 0) {
 			msg.append(",\"vis\":[[").append(visNew).append("],[").append(mapNew).append("]]");
 		}
@@ -2592,15 +3091,59 @@ public class CoopSession {
 	private static final Signal.Listener<String> logListener = new Signal.Listener<String>() {
 		@Override
 		public boolean onSignal(String text) {
-			if (text != null && !text.equals(GLog.NEW_LINE)) {
+			//coop34 (W4): lines marked host-local (feedback about player
+			//1's own input, see localLog) stay on the host's screen
+			if (text != null && !text.equals(GLog.NEW_LINE) && localLogDepth.get() == 0) {
 				synchronized (logQueue) {
 					logQueue.add(text);
 					while (logQueue.size() > 200) logQueue.poll();
 				}
 			}
-			return true;
+			//coop34 (W4): never consume the line. Signal.dispatch stops at
+			//the first listener answering true; this listener used to
+			//answer true, which would starve the host's own GameLog of
+			//every line had it ever been ordered first
+			return false;
 		}
 	};
+
+	//coop34 (W4): the forwarding listener is attached once per guest run
+	//(maybeStartGuestRun), but GameLog's constructor calls
+	//GLog.update.replace(this), which REMOVES every other listener. So
+	//on the host every GameScene rebuild after the first one (each floor
+	//change, and the seamless scene reset a window resize triggers)
+	//silently detached it, and from then on no log line reached the
+	//guest: the "attributed lines reach only P1's screen" report. Called
+	//by GameScene.create right after it builds its GameLog. Signal.add
+	//ignores a listener that is already registered, so this can never
+	//register it twice (no doubled lines).
+	public static void onGameLogCreated() {
+		if (active && role == Role.HOST && started) {
+			attachLogListener();
+		}
+	}
+
+	//coop34 (W4): depth counter (per thread: GLog dispatches on the
+	//thread that writes the line) for lines that are feedback about the
+	//local player's own input and stay on that player's screen. Only the
+	//host has a forwarding listener; on the guest every line is local.
+	private static final ThreadLocal<Integer> localLogDepth = new ThreadLocal<Integer>() {
+		@Override
+		protected Integer initialValue() {
+			return 0;
+		}
+	};
+
+	//writes a warning line that is NOT forwarded to the partner (input
+	//feedback for the local player only)
+	public static void localWarning(String text) {
+		localLogDepth.set(localLogDepth.get() + 1);
+		try {
+			GLog.w(text);
+		} finally {
+			localLogDepth.set(localLogDepth.get() - 1);
+		}
+	}
 
 	private static void attachLogListener() {
 		GLog.update.add(logListener);
@@ -2726,6 +3269,7 @@ public class CoopSession {
 			shadowTraps.clear();
 			shadowBlobs.clear();
 			shadowAllyBusy = -1;
+			shadowDown = null;
 			shadowVisited = null;
 			shadowMapped = null;
 			shadowMap = null;
@@ -2909,10 +3453,19 @@ public class CoopSession {
 				int cell = leafInt(f.get(i), -1);
 				int terrain = leafInt(f.get(i + 1), -1);
 				if (cell < 0 || cell >= Dungeon.level.map.length || terrain < 0) continue;
-				if (Dungeon.level.map[cell] != terrain) {
-					cellsChanged = true;
-				}
+				int oldTerrain = Dungeon.level.map[cell];
 				Dungeon.level.map[cell] = terrain;
+				if (oldTerrain != terrain) {
+					cellsChanged = true;
+					//coop34 (W1): the host's Level.set refreshes the
+					//cell's derived flags; this raw write never did, so
+					//an opened door kept blocking player 2's sight
+					//(losBlocking) and passability/secret/avoid stayed
+					//at the old terrain until the next floor snapshot
+					Dungeon.level.updateCellFlags(cell);
+					//coop34 (W1): replay the host's transition visual
+					replayTerrainTransition(cell, oldTerrain, terrain);
+				}
 				GameScene.updateMap(cell);
 			}
 		}
@@ -3339,6 +3892,31 @@ public class CoopSession {
 		if (body != null) {
 			guestAllyBusy = leafInt(stripBrackets(body).trim(), 0) == 1;
 		}
+		//coop34 (W5): downed flags, "hero,ally". The pose follows the flag
+		//(down: the knocked-down frame; up: idle, which the cleared flag
+		//no longer diverts). HP arrives in the "hp"/"heroState" sections.
+		body = arrayBody(line, "down");
+		if (body != null) {
+			ArrayList<String> f = splitTopLevel(body);
+			if (f.size() >= 2) {
+				boolean heroDown = leafInt(f.get(0), 0) == 1;
+				boolean allyDown = leafInt(f.get(1), 0) == 1;
+				Hero h = Dungeon.hero;
+				if (h.coopDowned() != heroDown) {
+					h.coopSetDowned(heroDown);
+					if (h.sprite != null) {
+						if (heroDown) h.sprite.coopShowDowned(); else h.sprite.idle();
+					}
+				}
+				if (ally != null && ally.isDowned() != allyDown) {
+					ally.setDowned(allyDown);
+					if (ally.sprite != null) {
+						if (allyDown) ally.sprite.coopShowDowned(); else ally.sprite.idle();
+					}
+				}
+			}
+		}
+
 		//coop33 run 4 (F1): once the host reports player 2 has work
 		//(in flight or queued), the delta facts drive the X button and
 		//the outstanding-intent flag has done its job (localCanClear)
@@ -3386,6 +3964,49 @@ public class CoopSession {
 			//invisible until the ally's next step (the coop23
 			//door blindness).
 			Dungeon.observe();
+		}
+	}
+
+	//coop34 (W1), guest only, render thread: the visual the host plays
+	//for a terrain transition, derived from (old, new) terrain alone.
+	//The host's transitions with a visual of their own (audit table in
+	//CLAUDE-COOP34-REPORT.md, W1):
+	//- secret door / secret trap found (Hero.search, magic mapping,
+	//  water of awareness, ...): the tile fade (GameScene.discoverTile,
+	//  which needs the OLD terrain: read here before the overwrite)
+	//  plus the search sparkle (ScrollOfMagicMapping.discover)
+	//- crystal door opened (Hero.onOperateComplete, PlayerAlly, the
+	//  skeleton key): the DISCOVER sparkle
+	//- high / furrowed grass trampled (HighGrass.trample: to grass, or to
+	//  furrowed grass under the huntress): the leaf burst
+	//Door open/close, unlocks and burns have no terrain visual on the
+	//host (the tile just swaps); the unlocker's operate animation is a
+	//sprite event and travels in the "atk" stream.
+	private static void replayTerrainTransition(int cell, int oldTerrain, int newTerrain) {
+		if (!(ShatteredPixelDungeon.scene() instanceof GameScene)) return;
+		int[] flags = com.shatteredpixel.shatteredpixeldungeon.levels.Terrain.flags;
+		boolean inView = Dungeon.level.heroFOV != null && cell < Dungeon.level.heroFOV.length
+				&& Dungeon.level.heroFOV[cell];
+		if (oldTerrain >= 0 && oldTerrain < flags.length && newTerrain < flags.length
+				&& (flags[oldTerrain] & com.shatteredpixel.shatteredpixeldungeon.levels.Terrain.SECRET) != 0
+				&& (flags[newTerrain] & com.shatteredpixel.shatteredpixeldungeon.levels.Terrain.SECRET) == 0) {
+			GameScene.discoverTile(cell, oldTerrain);
+			if (inView) {
+				com.shatteredpixel.shatteredpixeldungeon.items.scrolls.ScrollOfMagicMapping.discover(cell);
+			}
+			return;
+		}
+		if (!inView) return;
+		if (oldTerrain == com.shatteredpixel.shatteredpixeldungeon.levels.Terrain.CRYSTAL_DOOR) {
+			com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(cell).start(
+					com.shatteredpixel.shatteredpixeldungeon.effects.Speck.factory(
+							com.shatteredpixel.shatteredpixeldungeon.effects.Speck.DISCOVER), 0.025f, 20);
+		} else if ((oldTerrain == com.shatteredpixel.shatteredpixeldungeon.levels.Terrain.HIGH_GRASS
+				|| oldTerrain == com.shatteredpixel.shatteredpixeldungeon.levels.Terrain.FURROWED_GRASS)
+				&& (newTerrain == com.shatteredpixel.shatteredpixeldungeon.levels.Terrain.GRASS
+					|| newTerrain == com.shatteredpixel.shatteredpixeldungeon.levels.Terrain.FURROWED_GRASS)) {
+			com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(cell).burst(
+					com.shatteredpixel.shatteredpixeldungeon.effects.particles.LeafParticle.LEVEL_SPECIFIC, 4);
 		}
 	}
 

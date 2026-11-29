@@ -25,9 +25,11 @@ import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.watabou.noosa.Camera;
 import com.watabou.noosa.TextureFilm;
 import com.watabou.utils.PointF;
+import com.watabou.utils.RectF;
 
 //Sprite for player 2's character: a real hero-class appearance, deliberately
 //a different class from the hero's so the two are easy to tell apart.
@@ -99,7 +101,10 @@ public class PlayerAllySprite extends MobSprite {
 			case 5: next = die; break;
 			default: next = idle; break;
 		}
-		if (prev == null || which == 0) {
+		if (ch != null && CoopSession.isDownedBody( ch )) {
+			//coop34 (W5): a downed player 2 keeps the knocked-down pose
+			coopShowDowned();
+		} else if (prev == null || which == 0) {
 			//nothing (or idle) was running: plain idle, frame set by play()
 			play( idle, true );
 		} else {
@@ -127,6 +132,18 @@ public class PlayerAllySprite extends MobSprite {
 
 		zap = attack.clone();
 		operate = attack.clone();
+
+		//coop34 (W5): the knocked-down pose, the hero sheet's lying frame
+		//(the last frame of HeroSprite's die animation). This sprite's
+		//own die animation is a single standing frame, unchanged
+		downedFrame = film.get(11);
+	}
+
+	private RectF downedFrame;
+
+	@Override
+	protected RectF coopDownedFrame() {
+		return downedFrame != null ? downedFrame : super.coopDownedFrame();
 	}
 
 	@Override
