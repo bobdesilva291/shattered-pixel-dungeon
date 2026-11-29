@@ -220,6 +220,16 @@ public class AttackIndicator extends Tag {
 			}
 			return;
 		}
+		//multiplayer fork (coop36, W1c): the host's tag is an order for
+		//player 1 too, routed like a tap on the enemy (queued, gated,
+		//priced). Vanilla's direct Hero.handle + next() here started an
+		//attack out of band: no order, no metronome gate
+		if (CoopSession.active) {
+			if (enabled && lastTarget != null) {
+				CoopSession.submitLocalInput("CELL", lastTarget.pos);
+			}
+			return;
+		}
 		if (enabled && Dungeon.hero.ready) {
 			if (Dungeon.hero.handle( lastTarget.pos )) {
 				Dungeon.hero.next();
@@ -256,6 +266,9 @@ public class AttackIndicator extends Tag {
 			//(coop34 W5: the run goes on while player 1 lies downed)
 			return CoopSession.heroRunLives() && !CoopSession.guestBusy();
 		}
-		return Dungeon.hero.ready;
+		//coop36 (W1c): on the host in a session the tag only queues an
+		//order, so Hero.ready says nothing about whether it may be used
+		//(the item UI rule, CoopSession.itemUiOpen)
+		return Dungeon.hero.ready || CoopSession.itemUiOpen();
 	}
 }

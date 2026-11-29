@@ -592,6 +592,24 @@ public class GameScene extends PixelScene {
 				protected void onClick() {
 					//status display only: queues run on their own
 				}
+
+				//coop36 (W3): an interrupt that paused or cleared the
+				//queues phases the box into green and back out (~0.7s,
+				//CoopSession.queueFlashStrength), on both screens
+				private boolean coopTinted = false;
+
+				@Override
+				public void update() {
+					super.update();
+					float s = CoopSession.queueFlashStrength();
+					if (s > 0) {
+						bg.tint(0x33FF33, 0.75f * s);
+						coopTinted = true;
+					} else if (coopTinted) {
+						bg.resetColor();
+						coopTinted = false;
+					}
+				}
 			};
 			coopStatusButton.camera = uiCamera;
 			coopStatusButton.enable(false);

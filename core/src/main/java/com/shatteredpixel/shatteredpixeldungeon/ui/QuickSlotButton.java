@@ -84,7 +84,9 @@ public class QuickSlotButton extends Button {
 		slot = new ItemSlot() {
 			@Override
 			protected void onClick() {
-				if (!Dungeon.hero.isAlive() || !Dungeon.hero.ready){
+				//multiplayer fork (coop36, W1): in a session the click only
+				//queues an order (CoopSession.itemUiOpen)
+				if (!CoopSession.itemUiOpen() && (!Dungeon.hero.isAlive() || !Dungeon.hero.ready)){
 					return;
 				}
 				if (targetingSlot == slotNum && lastTarget != null) {

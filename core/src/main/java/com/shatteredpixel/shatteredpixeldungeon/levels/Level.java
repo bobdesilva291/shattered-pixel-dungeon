@@ -1301,7 +1301,20 @@ public abstract class Level implements Bundlable {
 				
 			} else {
 				if (Dungeon.hero.pos == cell) {
+					//coop36 (W3): a player's trap step is a session interrupt
+					//(both slots zeroed, the queue box flashes); offline this
+					//is vanilla's interrupt alone
+					boolean coopCut = Dungeon.hero.curAction != null;
 					Dungeon.hero.interrupt();
+					if (CoopSession.active) CoopSession.noteInterrupt(coopCut);
+				} else if (CoopSession.active) {
+					//player 2 stepping on it: his interrupt funnel (cuts his
+					//move order, as the hero's walk is cut above)
+					com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly ally =
+							com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly.findAlly();
+					if (ally != null && ally.isAlive() && ally.pos == cell) {
+						ally.interruptMove();
+					}
 				}
 				trap.trigger();
 

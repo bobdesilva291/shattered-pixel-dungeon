@@ -31,11 +31,22 @@ public class LostInventory extends Buff {
 		type = buffType.NEGATIVE;
 	}
 
+	//multiplayer fork (coop36, W4): the belongings flipped are the target's
+	//character sheet: the hero's own (exactly vanilla: heroOf(hero) is the
+	//hero), or player 2's sheet when the target is his body (a PlayerAlly,
+	//which is not a Hero, so before coop36 his unblessed ankh locked
+	//nothing: his gear kept working). Offline no PlayerAlly exists, so
+	//single-player behavior is unchanged
+	private static Hero owner( Char target ) {
+		return com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf( target );
+	}
+
 	@Override
 	public boolean attachTo( Char target ) {
 		if (super.attachTo( target )) {
-			if (target instanceof Hero && ((Hero) target).belongings != null){
-				((Hero) target).belongings.lostInventory(true);
+			Hero h = owner( target );
+			if (h != null && h.belongings != null){
+				h.belongings.lostInventory(true);
 			}
 			return true;
 		} else {
@@ -46,8 +57,9 @@ public class LostInventory extends Buff {
 	@Override
 	public void detach() {
 		super.detach();
-		if (target instanceof Hero && ((Hero) target).belongings != null){
-			((Hero) target).belongings.lostInventory(false);
+		Hero h = owner( target );
+		if (h != null && h.belongings != null){
+			h.belongings.lostInventory(false);
 		}
 	}
 

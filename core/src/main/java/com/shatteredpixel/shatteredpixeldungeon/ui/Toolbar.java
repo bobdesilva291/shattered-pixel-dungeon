@@ -71,6 +71,8 @@ public class Toolbar extends Component {
 	private PickedUpItem pickedUp;
 	
 	private boolean lastEnabled = true;
+	//multiplayer fork (coop36, W1): the quickslots/inventory enable state
+	private boolean lastItemToolsEnabled = true;
 	public boolean examining = false;
 
 	private static Toolbar instance;
@@ -353,6 +355,14 @@ public class Toolbar extends Component {
 			
 			@Override
 			protected boolean onLongClick() {
+				//multiplayer fork (coop36, W1c): the long-press search is the
+				//same turn-spending search as the click path above, which a
+				//session blocks; this path called it directly (an out-of-band
+				//spendAndNext from the render thread, no order, no gate)
+				if (CoopSession.active) {
+					GLog.w("Searching isn't available in online play yet.");
+					return true;
+				}
 				Dungeon.hero.search(true);
 				return true;
 			}
@@ -366,7 +376,7 @@ public class Toolbar extends Component {
 
 			@Override
 			protected void onClick() {
-				if (Dungeon.hero != null && (Dungeon.hero.ready || !Dungeon.hero.isAlive())) {
+				if (Dungeon.hero != null && (Dungeon.hero.ready || !Dungeon.hero.isAlive() || CoopSession.itemUiOpen())) {
 					if (SPDSettings.interfaceSize() == 2) {
 						GameScene.toggleInvPane();
 					} else {
@@ -437,7 +447,7 @@ public class Toolbar extends Component {
 		add(new Button(){
 			@Override
 			protected void onClick() {
-				if (Dungeon.hero != null && Dungeon.hero.ready && !GameScene.cancel()) {
+				if (Dungeon.hero != null && (Dungeon.hero.ready || CoopSession.itemUiOpen()) && !GameScene.cancel()) {
 					ArrayList<Bag> bags = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.getBags();
 					String[] names = new String[bags.size()];
 					Image[] images = new Image[bags.size()];
@@ -531,7 +541,7 @@ public class Toolbar extends Component {
 				add(new Button(){
 					@Override
 					protected void onClick() {
-						if (Dungeon.hero != null && Dungeon.hero.ready && !GameScene.cancel()) {
+						if (Dungeon.hero != null && (Dungeon.hero.ready || CoopSession.itemUiOpen()) && !GameScene.cancel()) {
 							ArrayList<Bag> bags = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.getBags();
 							if (index <= bags.size()){
 								GameScene.show(new WndBag(bags.get(index-1)));
@@ -733,12 +743,19 @@ public class Toolbar extends Component {
 	public void update() {
 		super.update();
 		
-		if (lastEnabled != (Dungeon.hero.ready && Dungeon.hero.isAlive())) {
+		//multiplayer fork (coop36, W1): in a session the quickslots and the
+		//inventory button stay usable in every hero state (their item
+		//actions only queue orders: CoopSession.itemUiOpen); every other
+		//tool keeps vanilla's ready gate
+		boolean itemTools = (Dungeon.hero.ready && Dungeon.hero.isAlive()) || CoopSession.itemUiOpen();
+		if (lastEnabled != (Dungeon.hero.ready && Dungeon.hero.isAlive()) || lastItemToolsEnabled != itemTools) {
 			lastEnabled = (Dungeon.hero.ready && Dungeon.hero.isAlive());
+			lastItemToolsEnabled = itemTools;
 			
 			for (Gizmo tool : members.toArray(new Gizmo[0])) {
 				if (tool instanceof Tool) {
-					((Tool)tool).enable( lastEnabled );
+					boolean itemTool = tool instanceof QuickslotTool || tool == btnInventory;
+					((Tool)tool).enable( itemTool ? itemTools : lastEnabled );
 				}
 			}
 		}

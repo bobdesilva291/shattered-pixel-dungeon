@@ -231,8 +231,22 @@ public class PlayerAlly extends DirectableAlly {
 	}
 
 	public void endItemAction() {
+		//coop36 (W1): the action charged its time at this release, but the
+		//world has not metered that time yet: player 2 stays committed
+		//until his next turn comes around (act clears it), as a walk's
+		//last step does. Before coop36 he went uncommitted at the release,
+		//so player 1's next step parked with player 2's throw tick still
+		//unmetered (it ran only when player 2 queued again)
+		//(run 2: only when the action charged time: consumed at his input
+		//point with cooldown 0, so a positive cooldown is its charge; a
+		//refused / zero-time action leaves nothing to meter)
+		if (itemInFlight && CoopSession.active && cooldown() > 0) itemMetering = true;
 		itemInFlight = false;
 	}
+
+	//coop36 (W1): see endItemAction. Read by isCommitted only; never by
+	//wakeParty (the ally is not parked while it is set)
+	private volatile boolean itemMetering = false;
 
 	@Override
 	public void onOperateComplete() {
@@ -339,6 +353,10 @@ public class PlayerAlly extends DirectableAlly {
 			//default-ROGUE talents the restore just built (see
 			//CoopAllyHero.resetClassTalents)
 			if (!kitGiven) sheet.resetClassTalents();
+			//coop36 (W4): the lost-inventory lock lives on the sheet's
+			//belongings (LostInventory.owner); re-assert it from the restored
+			//buff, whatever order the body and sheet restores ran in
+			sheet.belongings.lostInventory(buff(com.shatteredpixel.shatteredpixeldungeon.actors.buffs.LostInventory.class) != null);
 			CoopSession.applyAllyQuickslotRefs(sheet, sb.contains(COOP_QS) ? sb.getStringArray(COOP_QS) : null);
 			sheet.syncToBodyStats();
 			//the class pick is session-static (not saved); the sheet
@@ -631,8 +649,9 @@ public class PlayerAlly extends DirectableAlly {
 	//order in its fields, or an attack swing still resolving
 	public boolean isCommitted() {
 		//coop35: an item action in flight is real engine time too
-		if (clearRequested) return attackInFlight || itemInFlight;
-		return hasOrders() || attackInFlight || itemInFlight;
+		//coop36 (W1): and a released item action still being metered
+		if (clearRequested) return attackInFlight || itemInFlight || itemMetering;
+		return hasOrders() || attackInFlight || itemInFlight || itemMetering;
 	}
 
 	//coop33 (W5b): player 2's X button. Set from the net reader
@@ -782,6 +801,16 @@ public class PlayerAlly extends DirectableAlly {
 		if (ch instanceof NPC && ch.alignment != Alignment.ENEMY
 				&& (fieldOfView == null || fieldOfView[cell] || Char.hasProp(ch, Property.OBJECT))) {
 			setCellOrder(cell, INTERACT_NPC, ch);
+		} else if (ch instanceof com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mimic
+				&& ch.alignment == Alignment.NEUTRAL && ((Mob) ch).heroShouldInteract()
+				&& (fieldOfView == null || fieldOfView[cell])) {
+			//coop36 (W5 F2a): a hidden mimic ("chest"): Hero.handle makes
+			//this tap an Interact (heroShouldInteract), whose Mimic.interact
+			//springs it. Before coop36 player 2's tap was a plain move that
+			//stopped beside it: he could never trigger it, and the hero's
+			//interact path refused him (c != Dungeon.hero). Same order shape
+			//as an NPC: walk into reach, then performInteraction springs it
+			setCellOrder(cell, INTERACT_NPC, ch);
 		} else if (heap != null && heap.type != Heap.Type.HEAP && heap.type != Heap.Type.FOR_SALE) {
 			//chests and similar open even with enemies near (Hero.handle)
 			setCellOrder(cell, INTERACT_CHEST, null);
@@ -813,7 +842,8 @@ public class PlayerAlly extends DirectableAlly {
 		//and damage() below), so noting the session here catches
 		//exactly the game's own interrupt mechanics for this
 		//character, nothing input-originated.
-		CoopSession.noteInterrupt();
+		//coop36 (W3): the move this interrupt cuts (attack orders survive)
+		CoopSession.noteInterrupt(targetCell != -1);
 		//multiplayer fork (phase 3): in a session this character is
 		//queue-driven on both clients even though control is never
 		//toggled to it, so the cancel applies there too, identically
@@ -915,6 +945,10 @@ public class PlayerAlly extends DirectableAlly {
 	@Override
 	protected boolean act() {
 
+		//coop36 (W1): this character's turn came around, so the time its
+		//last released item action charged has been metered out
+		itemMetering = false;
+
 		//coop34 (W5): a downed player 2 does nothing: holds a tick at a
 		//time (never parks: the living player must keep moving). Outside a
 		//downed-enabled session the flag can't be honored (a save loaded
@@ -993,7 +1027,8 @@ public class PlayerAlly extends DirectableAlly {
 			targetCell = -1;
 			//multiplayer fork: this branch bypasses interruptMove(),
 			//so note the session's new-enemy interrupt here too
-			CoopSession.noteInterrupt();
+			//(coop36 W3: it just cut player 2's move order)
+			CoopSession.noteInterrupt(true);
 		}
 
 		awaitingInput = false;
@@ -1186,8 +1221,23 @@ public class PlayerAlly extends DirectableAlly {
 						//the cell it targets past the in-reach check)
 						if (pos == targetCell && interactKind != INTERACT_CHEST
 								&& interactKind != INTERACT_TRANSITION) {
-							targetCell = -1;
-							tryPickUp();
+							if (CoopSession.active && interactKind == INTERACT_PICKUP) {
+								//coop36 (W1b): the pickup is its own step, as
+								//the hero's is (Hero.actPickUp: the arrival
+								//step only moves; the NEXT act, with the hero
+								//standing on the heap, picks up and charges
+								//pickupDelay). The order stays set (pos ==
+								//targetCell), so this character's next act
+								//takes the targetCell == pos branch above:
+								//picked up and charged in that one step,
+								//after the arrival step's time was metered.
+								//Before coop36 the item went into his pack
+								//inside the arrival step, for free, and its
+								//charge was only metered afterwards
+							} else {
+								targetCell = -1;
+								tryPickUp();
+							}
 						}
 						return moved;
 					} else {
@@ -1447,6 +1497,15 @@ public class PlayerAlly extends DirectableAlly {
 				if (t instanceof Ghost || t instanceof RatKing) {
 					return 0;
 				}
+				//coop36 (W5 F2a): a hidden mimic springs on player 2 exactly
+				//as Mimic.interact springs it on the hero (operate animation,
+				//the surprise hit, 1 turn), the turn charged here, in his own
+				//step (Mimic.coopSpringFor), never to player 1
+				if (t instanceof com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mimic
+						&& t.alignment == Alignment.NEUTRAL && t.isAlive() && t.canInteract(this)) {
+					if (sprite != null) sprite.operate(cell);
+					return ((com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mimic) t).coopSpringFor(this);
+				}
 				if (t instanceof NPC && t.isAlive() && t.canInteract(this)) {
 					//the NPC's own interact, with player 2 as the
 					//interacting character (the hero's Interact passes
@@ -1454,6 +1513,9 @@ public class PlayerAlly extends DirectableAlly {
 					//(they check c != Dungeon.hero) do nothing, as they
 					//do for every non-hero; see the W2 table.
 					t.interact(this);
+					//coop36 (W1c): the sheep's vanilla 1-turn cost (the hero
+					//pays it in Sheep.interact), charged to player 2 here
+					if (t instanceof Sheep && CoopSession.active) return 1f;
 				}
 				return 0;
 			}

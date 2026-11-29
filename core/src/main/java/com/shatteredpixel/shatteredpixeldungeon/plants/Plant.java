@@ -65,7 +65,13 @@ public abstract class Plant implements Bundlable {
 		//(his sheet carries his level and talents); identical for the hero
 		Hero stepper = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch);
 		if (stepper != null){
+			//coop36 (W3): a player's plant step is a session interrupt too
+			boolean coopCut = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.active
+					&& com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.hasActionInFlight(stepper);
 			stepper.interrupt();
+			if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.active) {
+				com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.noteInterrupt(coopCut);
+			}
 			if(stepper.hasTalent(Talent.BARKSKIN)){
 				Barkskin.conditionallyAppend(ch, (stepper.lvl* stepper.pointsInTalent(Talent.BARKSKIN))/3, 1 );
 			}

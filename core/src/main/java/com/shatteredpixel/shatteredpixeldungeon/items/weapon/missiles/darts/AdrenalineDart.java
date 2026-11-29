@@ -47,7 +47,13 @@ public class AdrenalineDart extends TippedDart {
 	@Override
 	public int proc(Char attacker, Char defender, int damage) {
 
-		if (processingChargedShot && defender == attacker) {
+		//multiplayer fork (coop36, W4 low): player 2's charged shot reaches
+		//here with his sheet as the attacker and his body as the defender
+		//(or the reverse); CoopSession.bodyOf maps both to the body, so his
+		//own shot skips him as the hero's skips the hero. Offline bodyOf is
+		//the identity: exactly vanilla's defender == attacker
+		if (processingChargedShot && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(defender)
+				== com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(attacker)) {
 			//do nothing to the hero when processing charged shot
 		} else if (attacker.alignment == defender.alignment){
 			//coop35 run 4 (owner-approved TIME-BENDING block): no Adrenaline

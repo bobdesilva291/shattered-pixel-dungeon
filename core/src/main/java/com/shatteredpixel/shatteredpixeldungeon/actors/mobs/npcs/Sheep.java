@@ -79,8 +79,14 @@ public class Sheep extends NPC {
 	public boolean interact(Char c) {
 		Bestiary.setSeen(getClass());
 		sprite.showStatus( CharSprite.NEUTRAL, Messages.get(this, Random.element( LINE_KEYS )) );
-		if (c == Dungeon.hero) {
-			Dungeon.hero.spendAndNextOutsideAction(1f);
+		//multiplayer fork (coop36, W1c): player 2 petting a sheep is the same
+		//interaction as the hero's; its 1-turn cost is charged in his own
+		//interaction step (PlayerAlly.performInteraction returns it), never
+		//here, so only the hero's charge stays below. Offline: unchanged
+		boolean coopP2 = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.active
+				&& c instanceof com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
+		if (c == Dungeon.hero || coopP2) {
+			if (c == Dungeon.hero) Dungeon.hero.spendAndNextOutsideAction(1f);
 			Sample.INSTANCE.play(Assets.Sounds.SHEEP, 1, Random.Float(0.91f, 1.1f));
 			//sheep summoned by woolly bomb can be dispelled by interacting
 			if (lifespan >= 20){

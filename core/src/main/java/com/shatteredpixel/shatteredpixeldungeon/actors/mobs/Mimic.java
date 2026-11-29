@@ -27,6 +27,8 @@ import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff;
+import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Invisibility;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter;
 import com.shatteredpixel.shatteredpixeldungeon.effects.Speck;
 import com.shatteredpixel.shatteredpixeldungeon.items.Generator;
@@ -100,7 +102,10 @@ public class Mimic extends Mob {
 		if (super.add(buff)) {
 			if (buff.type == Buff.buffType.NEGATIVE && alignment == Alignment.NEUTRAL) {
 				alignment = Alignment.ENEMY;
-				stopHiding();
+				//multiplayer fork (coop36, W5 F2b): the buff's source is not
+				//known here; in a session the reveal targets player 2 when it
+				//happens inside his action (CoopSession.revealerOf)
+				stopHiding(CoopSession.revealerOf(null));
 				if (sprite != null) sprite.idle();
 			}
 			return true;
@@ -156,7 +161,7 @@ public class Mimic extends Mob {
 		if (alignment != Alignment.NEUTRAL || c != Dungeon.hero){
 			return super.interact(c);
 		}
-		stopHiding();
+		stopHiding(c);
 
 		Dungeon.hero.busy();
 		Dungeon.hero.sprite.operate(pos);
@@ -182,11 +187,41 @@ public class Mimic extends Mob {
 		}
 	}
 
+	//multiplayer fork (coop36, W5 F2a): player 2 opening the "chest".
+	//Vanilla's interact(hero) springs the mimic on the hero (a free,
+	//never-missing surprise hit unless he is invisible/time-frozen) and
+	//charges him 1 turn (in onAttackComplete, or directly when it can't
+	//attack). For player 2 the same happens with him as the victim; the
+	//1-turn charge is returned to his own interaction step
+	//(PlayerAlly.performInteraction spends it), so nothing is charged to
+	//player 1 and nothing releases the scheduler. The surprise hit
+	//resolves synchronously inside his step (the no-animation branch of
+	//Mob.doAttack, forwarded to the guest's screen): an animated attack
+	//would resolve after his step had already handed the actor thread on.
+	//Host, actor thread, session only.
+	public float coopSpringFor(Char opener) {
+		stopHiding(opener);
+		if (opener.invisible <= 0
+				&& opener.buff(Swiftthistle.TimeBubble.class) == null
+				&& opener.buff(TimekeepersHourglass.timeFreeze.class) == null){
+			enemy = opener;
+			CoopSession.noteSpriteAttack(this, opener.pos, false);
+			attack(opener);
+			Invisibility.dispel(this);
+			spend(attackDelay());
+		} else {
+			if (sprite != null) sprite.idle();
+		}
+		alignment = Alignment.ENEMY;
+		enemySeen = true;
+		return 1f;
+	}
+
 	@Override
 	public int defenseProc(Char enemy, int damage) {
 		if (state == PASSIVE){
 			alignment = Alignment.ENEMY;
-			stopHiding();
+			stopHiding(CoopSession.revealerOf(enemy));
 		}
 		return super.defenseProc(enemy, damage);
 	}
@@ -195,7 +230,7 @@ public class Mimic extends Mob {
 	public void damage(int dmg, Object src) {
 		if (state == PASSIVE){
 			alignment = Alignment.ENEMY;
-			stopHiding();
+			stopHiding(CoopSession.revealerOf(src));
 		}
 		super.damage(dmg, src);
 	}
@@ -204,17 +239,55 @@ public class Mimic extends Mob {
 	public void die(Object cause) {
 		if (state == PASSIVE){
 			alignment = Alignment.ENEMY;
-			stopHiding();
+			stopHiding(CoopSession.revealerOf(cause));
 		}
 		super.die(cause);
+	}
+
+	//multiplayer fork (coop36, W5 F2b): who revealed this mimic, set only
+	//around a stopHiding() call made through stopHiding(Char). The reveal
+	//hunts its revealer: player 2 when he sprang/hit it, else the hero.
+	//Offline (and for every reveal by player 1 or the world) this is the
+	//hero, exactly vanilla.
+	protected Char revealer = null;
+
+	public void stopHiding(Char revealer){
+		this.revealer = revealer;
+		try {
+			stopHiding();
+		} finally {
+			this.revealer = null;
+		}
+	}
+
+	//the character the reveal targets (vanilla: Dungeon.hero)
+	protected Char revealTarget(){
+		Char r = revealer;
+		if (r instanceof com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly
+				&& CoopSession.active && r.isAlive()) {
+			return r;
+		}
+		return CoopSession.bodyOf(Dungeon.hero);
+	}
+
+	//vanilla's reveal condition (the hero sees the mimic), plus player 2
+	//seeing it when he is the revealer
+	protected boolean revealSeen(){
+		Char t = revealTarget();
+		if (t instanceof com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly) {
+			boolean[] fov = t.fieldOfView;
+			if (fov != null && pos >= 0 && pos < fov.length && fov[pos]) return true;
+		}
+		return Dungeon.level.heroFOV[pos];
 	}
 
 	public void stopHiding(){
 		state = HUNTING;
 		if (sprite != null) sprite.idle();
-		if (Actor.chars().contains(this) && Dungeon.level.heroFOV[pos]) {
-			enemy = Dungeon.hero;
-			target = Dungeon.hero.pos;
+		if (Actor.chars().contains(this) && revealSeen()) {
+			Char t = revealTarget();
+			enemy = t;
+			target = t.pos;
 			GLog.w(Messages.get(this, "reveal") );
 			CellEmitter.get(pos).burst(Speck.factory(Speck.STAR), 10);
 			Sample.INSTANCE.play(Assets.Sounds.MIMIC);

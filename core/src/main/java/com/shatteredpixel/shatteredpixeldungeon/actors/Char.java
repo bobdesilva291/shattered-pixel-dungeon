@@ -655,10 +655,11 @@ public abstract class Char extends Actor {
 		float defStat = defender.defenseSkill( attacker );
 
 		if (defender instanceof Hero && ((Hero) defender).damageInterrupt){
+			boolean coopCut = ((Hero) defender).curAction != null; //coop36 (W3)
 			((Hero) defender).interrupt();
 			//multiplayer fork: an attack attempt (hit or whiff) on the
 			//hero is one of the co-op session's interrupt funnels
-			CoopSession.noteInterrupt();
+			CoopSession.noteInterrupt(coopCut);
 		}
 
 		//multiplayer fork: player 2's character gets the same treatment,

@@ -16,7 +16,7 @@ allprojects {
 
         //Full releases gets +2 on version code, needed for an F-Droid quirk
         appVersionCode = 932
-        appVersionName = '4.0.3-coop35.1'
+        appVersionName = '4.0.3-coop36'
 
         appJavaCompatibility = JavaVersion.VERSION_11
 

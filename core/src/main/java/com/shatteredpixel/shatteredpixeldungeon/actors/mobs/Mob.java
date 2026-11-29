@@ -1006,7 +1006,12 @@ public abstract class Mob extends Char {
 			GameScene.updateFog(pos, 2);
 		}
 
-		if (Dungeon.hero.isAlive()) {
+		//multiplayer fork (coop36, W5 F1): the kill bookkeeping runs while
+		//EITHER player is alive. Vanilla gates it on Dungeon.hero.isAlive(),
+		//but a downed player 1 has HP 0, so player 2 fighting alone to
+		//revive him earned no XP, no enemiesSlain, no badges and no
+		//ascension credit. Offline: exactly Dungeon.hero.isAlive()
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.killBookkeepingOpen()) {
 			
 			if (alignment == Alignment.ENEMY) {
 				Statistics.enemiesSlain++;
@@ -1029,6 +1034,12 @@ public abstract class Mob extends Char {
 				Hero earner = creditAlly != null ? creditAlly.sheet()
 						: com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.realHero();
 
+				//coop36 (W5 F1): a downed player 1 credited with a kill (not
+				//player 2's) earns nothing, as a dead vanilla hero earns
+				//nothing. Offline the earner is always the living hero here
+				boolean earnerUp = creditAlly != null || earner.isAlive();
+
+				if (earnerUp) {
 				int exp = earner.lvl <= maxLvl ? EXP : 0;
 
 				//during ascent, under-levelled enemies grant 10 xp each until level 30
@@ -1049,18 +1060,23 @@ public abstract class Mob extends Char {
 					earner.earnExp(exp, getClass());
 				}
 				//in the vault level we manually progress ring IDing. 5 enemies defeated to an ID
+				//multiplayer fork (coop36, W5 low): the killer's rings (player 2's
+				//own sheet on his kill); offline the earner is Dungeon.hero
 				if (exp == 0 && Dungeon.level instanceof VaultLevel){
-					Item ring = Dungeon.hero.belongings.ring();
+					Item ring = earner.belongings.ring();
 					if (ring != null){
-						ring.onHeroGainExp(0.2f, Dungeon.hero);
+						ring.onHeroGainExp(0.2f, earner);
 					}
-					Item misc = Dungeon.hero.belongings.misc();
+					Item misc = earner.belongings.misc();
 					if (misc instanceof Ring){
-						misc.onHeroGainExp(0.2f, Dungeon.hero);
+						misc.onHeroGainExp(0.2f, earner);
 					}
 				}
+				}
 
-				if (Dungeon.hero.subClass == HeroSubClass.MONK){
+				//(coop36: a downed hero gains no monk energy; offline the hero
+				//is always alive here)
+				if (Dungeon.hero.subClass == HeroSubClass.MONK && Dungeon.hero.isAlive()){
 					Buff.affect(Dungeon.hero, MonkEnergy.class).gainEnergy(this);
 				}
 			}

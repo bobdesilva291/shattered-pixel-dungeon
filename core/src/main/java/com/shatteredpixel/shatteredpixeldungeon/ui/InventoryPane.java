@@ -447,8 +447,11 @@ public class InventoryPane extends Component {
 	public synchronized void update() {
 		super.update();
 
-		if (lastEnabled != (Dungeon.hero.ready || !Dungeon.hero.isAlive())) {
-			lastEnabled = (Dungeon.hero.ready || !Dungeon.hero.isAlive());
+		//multiplayer fork (coop36, W1): open in any hero state in a session
+		//(CoopSession.itemUiOpen: item actions only queue orders there)
+		boolean coopOpen = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.itemUiOpen();
+		if (lastEnabled != (Dungeon.hero.ready || !Dungeon.hero.isAlive() || coopOpen)) {
+			lastEnabled = (Dungeon.hero.ready || !Dungeon.hero.isAlive() || coopOpen);
 
 			boolean lostInvent = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.lostInventory();
 			for (InventorySlot b : equipped){
@@ -552,7 +555,8 @@ public class InventoryPane extends Component {
 				return;
 			}
 
-			if (!Dungeon.hero.isAlive() || !Dungeon.hero.ready){
+			//multiplayer fork (coop36, W1): see CoopSession.itemUiOpen
+			if (!CoopSession.itemUiOpen() && (!Dungeon.hero.isAlive() || !Dungeon.hero.ready)){
 				return;
 			}
 
@@ -584,7 +588,8 @@ public class InventoryPane extends Component {
 				return;
 			}
 
-			if (!Dungeon.hero.isAlive() || !Dungeon.hero.ready){
+			//multiplayer fork (coop36, W1): see CoopSession.itemUiOpen
+			if (!CoopSession.itemUiOpen() && (!Dungeon.hero.isAlive() || !Dungeon.hero.ready)){
 				return;
 			}
 

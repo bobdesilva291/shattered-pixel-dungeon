@@ -922,6 +922,12 @@ public class Hero extends Char {
 	@Override
 	public boolean act() {
 
+		//multiplayer fork (coop36, W1): the hero's turn came around, so the
+		//time his last released activation (a throw, a zap, ...) charged
+		//has been metered out: he no longer counts as committed for it
+		//(no-op offline: the flag is only ever set in a session)
+		CoopSession.heroTurnBegins();
+
 		//multiplayer fork (coop34, W5): a downed hero does nothing. He
 		//holds a tick at a time (never parks: a park on him would freeze
 		//the world, and player 2 must keep moving to reach him) and keeps
@@ -1967,10 +1973,12 @@ public class Hero extends Char {
 		//regular damage interrupt, triggers on any damage except specific mild DOT effects
 		// unless the player recently hit 'continue moving', in which case this is ignored
 		if (!(src instanceof Hunger || src instanceof Viscosity.DeferedDamage) && damageInterrupt) {
+			//coop36 (W3): whether this interrupt cut an action in flight
+			boolean coopCut = curAction != null;
 			interrupt();
 			//multiplayer fork: landed damage is one of the co-op
 			//session's interrupt funnels
-			CoopSession.noteInterrupt();
+			CoopSession.noteInterrupt(coopCut);
 		}
 
 		if (this.buff(Drowsy.class) != null){
@@ -2042,9 +2050,10 @@ public class Hero extends Char {
 					Sample.INSTANCE.play(Assets.Sounds.HEALTH_WARN, 1/3f + flashIntensity * 4f);
 				}
 				//hero gets interrupted on taking serious damage, regardless of any other factor
+				boolean coopCut = curAction != null; //coop36 (W3)
 				interrupt();
 				//multiplayer fork: same damage interrupt funnel as above
-				CoopSession.noteInterrupt();
+				CoopSession.noteInterrupt(coopCut);
 				damageInterrupt = true;
 			}
 		}
@@ -2097,10 +2106,11 @@ public class Hero extends Char {
 			if (resting){
 				Dungeon.observe();
 			}
+			boolean coopCut = curAction != null; //coop36 (W3)
 			interrupt();
 			//multiplayer fork: a newly seen enemy is one of the co-op
 			//session's interrupt funnels
-			CoopSession.noteInterrupt();
+			CoopSession.noteInterrupt(coopCut);
 		}
 
 		visibleEnemies = visible;

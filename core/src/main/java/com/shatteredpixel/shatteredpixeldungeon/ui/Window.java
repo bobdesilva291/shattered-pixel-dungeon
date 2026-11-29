@@ -193,7 +193,15 @@ public class Window extends Group implements Signal.Listener<KeyEvent> {
 		offset(newXOfs, newYOfs);
 	}
 	
+	//multiplayer fork (coop36, W5 F3): set by every hide(). A window
+	//relayed to the co-op guest is never in the host's scene, so its
+	//parent can't tell whether its own onBackPressed closed it; the
+	//relay reads this instead (CoopSession.applyAllyWindowAnswer).
+	//No effect on anything else
+	public boolean coopHideCalled = false;
+
 	public void hide() {
+		coopHideCalled = true;
 		if (parent != null) {
 			parent.erase(this);
 		}

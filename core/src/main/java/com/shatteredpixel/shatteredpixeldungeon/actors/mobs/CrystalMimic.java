@@ -114,9 +114,11 @@ public class CrystalMimic extends Mimic {
 		} else {
 			Buff.affect(this, Haste.class, 1f);
 		}
-		if (Actor.chars().contains(this) && Dungeon.level.heroFOV[pos]) {
-			enemy = Dungeon.hero;
-			target = Dungeon.hero.pos;
+		//multiplayer fork (coop36, W5 F2b): hunts its revealer (Mimic.revealTarget;
+		//the hero offline and for every reveal not caused by player 2)
+		if (Actor.chars().contains(this) && revealSeen()) {
+			enemy = revealTarget();
+			target = enemy.pos;
 			GLog.w(Messages.get(this, "reveal") );
 			CellEmitter.get(pos).burst(Speck.factory(Speck.STAR), 10);
 			Sample.INSTANCE.play(Assets.Sounds.MIMIC, 1, 1.25f);

@@ -60,6 +60,20 @@ public class LootIndicator extends Tag {
 
 			protected void onClick() {
 				LootIndicator.this.onClick();
+				//multiplayer fork (coop36, W1c): in a session the pickup is
+				//an order for the local player's own character (a tap on
+				//its own cell: Hero.handle / PlayerAlly.handleCell make that
+				//the pickup), queued and metered like any other. Vanilla's
+				//direct handle + next() here started player 1's pickup out
+				//of band, and on the guest acted on player 1's puppet
+				if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.active) {
+					com.shatteredpixel.shatteredpixeldungeon.actors.Char me =
+							com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiBody();
+					if (me != null) {
+						com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.submitLocalInput("CELL", me.pos);
+					}
+					return;
+				}
 				if (Dungeon.hero.ready && Dungeon.hero.handle(Dungeon.hero.pos)){
 					Dungeon.hero.next();
 				}
@@ -97,8 +111,13 @@ public class LootIndicator extends Tag {
 	@Override
 	public void update() {
 		
-		if (Dungeon.hero.ready) {
-			Heap heap = Dungeon.level.heaps.get( Dungeon.hero.pos );
+		//multiplayer fork (coop36, W1c): in a session, the heap under the
+		//local player's own character, shown in every hero state (its
+		//click only queues an order, see onClick)
+		boolean coop = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.active;
+		if (Dungeon.hero.ready || coop) {
+			int lootPos = coop ? com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiBody().pos : Dungeon.hero.pos;
+			Heap heap = Dungeon.level.heaps.get( lootPos );
 			if (heap != null) {
 				
 				Item item =
@@ -126,7 +145,7 @@ public class LootIndicator extends Tag {
 			}
 		}
 		
-		slot.enable( visible && Dungeon.hero.ready );
+		slot.enable( visible && (Dungeon.hero.ready || coop) );
 		
 		super.update();
 	}
