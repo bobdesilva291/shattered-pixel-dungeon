@@ -335,6 +335,10 @@ public class PlayerAlly extends DirectableAlly {
 		if (bundle.contains(COOP_SHEET)) {
 			Bundle sb = bundle.getBundle(COOP_SHEET);
 			sheet.restoreFromBundle(sb);
+			//coop35 crashfix: no kit yet = still classless; drop the
+			//default-ROGUE talents the restore just built (see
+			//CoopAllyHero.resetClassTalents)
+			if (!kitGiven) sheet.resetClassTalents();
 			CoopSession.applyAllyQuickslotRefs(sheet, sb.contains(COOP_QS) ? sb.getStringArray(COOP_QS) : null);
 			sheet.syncToBodyStats();
 			//the class pick is session-static (not saved); the sheet

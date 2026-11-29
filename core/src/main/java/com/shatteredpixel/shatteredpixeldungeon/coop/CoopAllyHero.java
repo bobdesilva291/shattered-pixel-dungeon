@@ -30,6 +30,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 
 //multiplayer fork (coop35): player 2's character sheet.
@@ -73,6 +74,52 @@ public class CoopAllyHero extends Hero {
 
 	public CoopAllyHero() {
 		super();
+		padTalentTiers();
+	}
+
+	//coop35 crashfix: INVARIANT: a sheet's talents list always holds
+	//Talent.MAX_TALENT_TIERS tier maps (empty is fine), from construction
+	//on. Vanilla only builds that list in class init (HeroClass.initHero ->
+	//Talent.initClassTalents), which a real hero gets in Dungeon.init before
+	//anything can store it. Player 2's sheet gets its class init much later
+	//(CoopSession.ensureAllyKit, host, once a class is picked), but his body
+	//is stored with every level save from depth 1 on, and offline the kit is
+	//never given at all: Talent.storeTalentsInBundle's talents.get(i) then
+	//threw on the empty list. The Talent init methods pad with the same
+	//while-size loop, so class init over these pre-padded maps fills them in
+	//place and never adds tiers.
+	private void padTalentTiers() {
+		while (talents.size() < Talent.MAX_TALENT_TIERS) {
+			talents.add(new LinkedHashMap<>());
+		}
+	}
+
+	//coop35 crashfix: a classless sheet's talent structure: every tier
+	//empty, no metamorphosis replacements. A classless sheet still carries
+	//Hero's field default heroClass (ROGUE), so a store/restore round trip
+	//(Talent.restoreTalentsFromBundle -> initClassTalents(ROGUE)) fills it
+	//with Rogue talents, which the later class init would ADD to instead of
+	//replace (initClassTalents only puts). Called before the kit's class
+	//init and after restoring a sheet whose kit was not given yet.
+	public void resetClassTalents() {
+		talents.clear();
+		metamorphedTalents.clear();
+		padTalentTiers();
+	}
+
+	//coop35 crashfix: the invariant, re-asserted on both bundle paths (a
+	//no-op unless something replaced or trimmed the public talents list),
+	//so a store or restore can never see fewer than MAX_TALENT_TIERS tiers
+	@Override
+	public void storeInBundle(com.watabou.utils.Bundle bundle) {
+		padTalentTiers();
+		super.storeInBundle(bundle);
+	}
+
+	@Override
+	public void restoreFromBundle(com.watabou.utils.Bundle bundle) {
+		padTalentTiers();
+		super.restoreFromBundle(bundle);
 	}
 
 	public void bind(PlayerAlly ally) {

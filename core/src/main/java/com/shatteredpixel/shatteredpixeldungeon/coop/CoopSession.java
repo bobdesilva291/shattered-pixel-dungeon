@@ -1308,6 +1308,10 @@ public class CoopSession {
 		if (cls == null) return;
 		ally.markKitGiven();
 		CoopAllyHero sheet = ally.sheet();
+		//coop35 crashfix: class init over a clean classless structure (a
+		//sheet restored before the kit carries default-ROGUE talents that
+		//initClassTalents would otherwise keep beside the picked class's)
+		sheet.resetClassTalents();
 		asAlly(ally, () -> cls.initHero(sheet));
 		//run 2: the hero's Hero.live() (Regeneration + Hunger), for him
 		sheet.ensureLife();
