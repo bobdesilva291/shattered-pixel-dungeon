@@ -49,17 +49,17 @@ public class WndUseItem extends WndInfoItem {
 
 		float y = height;
 		
-		if (Dungeon.hero.isAlive() && Dungeon.hero.belongings.contains(item)) {
+		if (Dungeon.hero.isAlive() && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.contains(item)) {
 			y += GAP;
 			ArrayList<RedButton> buttons = new ArrayList<>();
-			for (final String action : item.actions(Dungeon.hero)) {
+			for (final String action : item.actions(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero())) {
 
-				RedButton btn = new RedButton(item.actionName(action, Dungeon.hero), 8) {
+				RedButton btn = new RedButton(item.actionName(action, com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero()), 8) {
 					@Override
 					protected void onClick() {
 						hide();
 						if (owner != null && owner.parent != null) owner.hide();
-						if (Dungeon.hero.isAlive() && Dungeon.hero.belongings.contains(item) && !CoopSession.blockItemUse()) {
+						if (Dungeon.hero.isAlive() && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.contains(item) && !CoopSession.routeItemAction(item, action)) {
 							item.execute(Dungeon.hero, action);
 						}
 						Item.updateQuickslot();

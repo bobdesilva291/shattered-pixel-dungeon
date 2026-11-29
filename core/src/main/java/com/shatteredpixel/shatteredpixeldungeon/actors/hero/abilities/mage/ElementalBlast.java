@@ -430,7 +430,7 @@ public class ElementalBlast extends ArmorAbility {
 		);
 
 		hero.sprite.operate( hero.pos );
-		Invisibility.dispel();
+		Invisibility.dispel(hero); //coop35 run 4: the user
 		hero.busy();
 
 		armor.charge -= chargeUse(hero);

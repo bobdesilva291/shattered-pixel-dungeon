@@ -42,7 +42,11 @@ public abstract class ArmorAbility implements Bundlable {
 		//multiplayer fork: abilities execute on the render thread
 		//and charge time outside the actor step structure; blocked
 		//in online sessions (see CoopSession.blockAbilityUse)
-		if (CoopSession.blockAbilityUse()){
+		//coop35 (W6): open inside a ROUTED item action (ClassArmor's
+		//AC_ABILITY through CoopSession.routeItemAction: metered by the
+		//queue like any item use, for either player). Still blocked for
+		//any direct, unrouted call.
+		if (!CoopSession.itemActionOpen() && CoopSession.blockAbilityUse()){
 			return;
 		}
 		if (targetingPrompt() == null){

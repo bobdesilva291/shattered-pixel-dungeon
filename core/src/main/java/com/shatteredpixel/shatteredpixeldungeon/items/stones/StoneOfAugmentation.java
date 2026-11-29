@@ -91,7 +91,15 @@ public class StoneOfAugmentation extends InventoryStone {
 		return 5 * quantity;
 	}
 	
-	public class WndAugment extends Window {
+	public class WndAugment extends Window implements com.shatteredpixel.shatteredpixeldungeon.coop.CoopRelayWindow {
+
+		//multiplayer fork (coop35 run 4): the window's choices, recorded as
+		//they are built (label + exactly what the button does), so player
+		//2's copy can be relayed to the guest as options
+		private final java.util.ArrayList<String> coopLabels = new java.util.ArrayList<>();
+		private final java.util.ArrayList<Runnable> coopActions = new java.util.ArrayList<>();
+		private String coopTitleText;
+		private String coopMsgText;
 		
 		private static final int WIDTH			= 120;
 		private static final int MARGIN 		= 2;
@@ -113,6 +121,9 @@ public class StoneOfAugmentation extends InventoryStone {
 				msg += "\n\n" + Messages.get(this, "already");
 			}
 
+			coopTitleText = Messages.titleCase(toAugment.name());
+			coopMsgText = msg;
+
 			RenderedTextBlock tfMesage = PixelScene.renderTextBlock( msg, 6 );
 			tfMesage.maxWidth(WIDTH - MARGIN * 2);
 			tfMesage.setPos(MARGIN, titlebar.bottom() + MARGIN);
@@ -123,11 +134,16 @@ public class StoneOfAugmentation extends InventoryStone {
 			if (toAugment instanceof Weapon){
 				for (final Weapon.Augment aug : Weapon.Augment.values()){
 					if (((Weapon) toAugment).augment != aug){
+						final Runnable act = () -> {
+							hide();
+							StoneOfAugmentation.this.apply( (Weapon)toAugment, aug );
+						};
+						coopLabels.add( Messages.get(this, aug.name()) );
+						coopActions.add( act );
 						RedButton btnAug = new RedButton( Messages.get(this, aug.name()) ) {
 							@Override
 							protected void onClick() {
-								hide();
-								StoneOfAugmentation.this.apply( (Weapon)toAugment, aug );
+								act.run();
 							}
 						};
 						btnAug.setRect( MARGIN, pos + MARGIN, BUTTON_WIDTH, BUTTON_HEIGHT );
@@ -140,11 +156,16 @@ public class StoneOfAugmentation extends InventoryStone {
 			} else if (toAugment instanceof Armor){
 				for (final Armor.Augment aug : Armor.Augment.values()){
 					if (((Armor) toAugment).augment != aug){
+						final Runnable act = () -> {
+							hide();
+							StoneOfAugmentation.this.apply( (Armor) toAugment, aug );
+						};
+						coopLabels.add( Messages.get(this, aug.name()) );
+						coopActions.add( act );
 						RedButton btnAug = new RedButton( Messages.get(this, aug.name()) ) {
 							@Override
 							protected void onClick() {
-								hide();
-								StoneOfAugmentation.this.apply( (Armor) toAugment, aug );
+								act.run();
 							}
 						};
 						btnAug.setRect( MARGIN, pos + MARGIN, BUTTON_WIDTH, BUTTON_HEIGHT );
@@ -172,6 +193,24 @@ public class StoneOfAugmentation extends InventoryStone {
 		public void onBackPressed() {
 			super.onBackPressed();
 			activate(curUser.pos);
+		}
+
+		//multiplayer fork (coop35 run 4): CoopRelayWindow (cancel = back)
+		@Override
+		public String coopTitle() { return coopTitleText; }
+
+		@Override
+		public String coopMessage() { return coopMsgText; }
+
+		@Override
+		public String[] coopOptions() { return coopLabels.toArray(new String[0]); }
+
+		@Override
+		public boolean coopEnabled( int index ) { return true; }
+
+		@Override
+		public void coopSelect( int index ) {
+			if (index >= 0 && index < coopActions.size()) coopActions.get(index).run();
 		}
 	}
 }

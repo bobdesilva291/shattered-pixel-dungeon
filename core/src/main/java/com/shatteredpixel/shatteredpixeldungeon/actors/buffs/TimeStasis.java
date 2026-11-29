@@ -38,8 +38,11 @@ public class TimeStasis extends FlavourBuff {
 
 		if (super.attachTo(target)) {
 
-			target.invisible++;
-			target.paralysed++;
+			//coop35 run 4: the holder's counters (player 2's body for his sheet)
+			this.target.invisible++;
+			this.target.paralysed++;
+			//(the parameter's next(): for player 2's sheet that is his
+			//item-action release, which his action relies on, unchanged)
 			target.next();
 
 			if (Dungeon.hero != null) {

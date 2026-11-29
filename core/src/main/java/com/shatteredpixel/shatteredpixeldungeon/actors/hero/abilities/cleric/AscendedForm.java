@@ -56,7 +56,7 @@ public class AscendedForm extends ArmorAbility {
 
 		armor.charge -= chargeUse(hero);
 		armor.updateQuickslot();
-		Invisibility.dispel();
+		Invisibility.dispel(hero); //coop35 run 4: the user
 		hero.spendAndNext(Actor.TICK);
 
 	}

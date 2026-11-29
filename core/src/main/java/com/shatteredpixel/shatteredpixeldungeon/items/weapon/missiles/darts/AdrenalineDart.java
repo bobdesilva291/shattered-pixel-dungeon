@@ -50,7 +50,13 @@ public class AdrenalineDart extends TippedDart {
 		if (processingChargedShot && defender == attacker) {
 			//do nothing to the hero when processing charged shot
 		} else if (attacker.alignment == defender.alignment){
-			Buff.prolong( defender, Adrenaline.class, Adrenaline.DURATION);
+			//coop35 run 4 (owner-approved TIME-BENDING block): no Adrenaline
+			//from the dart in a session, on anyone, with the standard notice.
+			//The dart still lands harmlessly (0 damage to allies, as vanilla);
+			//against enemies it still cripples. Offline: unchanged
+			if (!com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.blockTimeBending( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.isPlayerChar(attacker) ? attacker : null, "The adrenaline dart's adrenaline" )) {
+				Buff.prolong( defender, Adrenaline.class, Adrenaline.DURATION);
+			}
 			return 0; //also skips on-hit fx like enchants for allies
 		} else {
 			Buff.prolong( defender, Cripple.class, Cripple.DURATION/2);

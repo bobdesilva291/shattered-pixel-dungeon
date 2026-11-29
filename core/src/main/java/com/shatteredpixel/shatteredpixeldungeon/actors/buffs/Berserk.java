@@ -133,7 +133,7 @@ public class Berserk extends ShieldBuff implements ActionIndicator.Action {
 			if (powerLossBuffer > 0){
 				powerLossBuffer--;
 			} else {
-				power -= GameMath.gate(0.1f, power, 1f) * 0.05f * Math.pow((target.HP / (float) target.HT), 2);
+				power -= GameMath.gate(0.1f, power, 1f) * 0.05f * Math.pow((com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).HP / (float) target.HT), 2);
 
 				if (power < 1f){
 					ActionIndicator.clearAction(this);
@@ -174,7 +174,9 @@ public class Berserk extends ShieldBuff implements ActionIndicator.Action {
 	}
 
 	public boolean berserking(){
-		if (target.HP == 0
+		//multiplayer fork (coop35 run 3): player 2's live HP is his body's
+		//(this buff stays on his sheet); identity for the hero
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).HP == 0
 				&& state == State.NORMAL
 				&& power >= 1f
 				&& ((Hero)target).hasTalent(Talent.DEATHLESS_FURY)){
@@ -191,7 +193,7 @@ public class Berserk extends ShieldBuff implements ActionIndicator.Action {
 		Sample.INSTANCE.play( Assets.Sounds.CHALLENGE );
 		GameScene.flash(0xFF0000);
 
-		if (target.HP > 0) {
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).HP > 0) { //coop35 run 3: player 2's body
 			turnRecovery = TURN_RECOVERY_START;
 			levelRecovery = 0;
 		} else {
@@ -266,6 +268,12 @@ public class Berserk extends ShieldBuff implements ActionIndicator.Action {
 		return HeroIcon.BERSERK;
 	}
 
+	//multiplayer fork (coop35 run 4): the meter's text, read by the host
+	//to show player 2's rage on his button on the guest
+	public String coopMeterText() {
+		return (int) (power * 100) + "%";
+	}
+
 	@Override
 	public Visual secondaryVisual() {
 		BitmapText txt = new BitmapText(PixelScene.pixelFont);
@@ -322,7 +330,7 @@ public class Berserk extends ShieldBuff implements ActionIndicator.Action {
 				return 1f - shielding() / (float)maxShieldBoost();
 			case RECOVERING:
 				if (levelRecovery > 0) {
-					return levelRecovery/(LEVEL_RECOVER_START-Dungeon.hero.pointsInTalent(Talent.DEATHLESS_FURY));
+					return levelRecovery/(LEVEL_RECOVER_START-((Hero)target).pointsInTalent(Talent.DEATHLESS_FURY)); //coop35 run 3: the holder's talent
 				} else {
 					return turnRecovery/(float)TURN_RECOVERY_START;
 				}

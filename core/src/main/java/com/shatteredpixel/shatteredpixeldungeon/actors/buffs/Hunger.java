@@ -95,7 +95,7 @@ public class Hunger extends Buff implements Hero.Doom {
 				float newLevel = level + (1f/hungerDelay);
 				if (newLevel >= STARVING) {
 
-					GLog.n( Messages.get(this, "onstarving") );
+					GLog.n( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.attributedFor(target, Messages.get(this, "onstarving")) );
 					hero.damage( 1, this );
 
 					hero.interrupt();
@@ -103,7 +103,7 @@ public class Hunger extends Buff implements Hero.Doom {
 
 				} else if (newLevel >= HUNGRY && level < HUNGRY) {
 
-					GLog.w( Messages.get(this, "onhungry") );
+					GLog.w( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.attributedFor(target, Messages.get(this, "onhungry")) );
 
 					if (!Document.ADVENTURERS_GUIDE.isPageRead(Document.GUIDE_FOOD)){
 						GameScene.flashForDocument(Document.ADVENTURERS_GUIDE, Document.GUIDE_FOOD);
@@ -157,9 +157,9 @@ public class Hunger extends Buff implements Hero.Doom {
 		}
 
 		if (oldLevel < HUNGRY && level >= HUNGRY){
-			GLog.w( Messages.get(this, "onhungry") );
+			GLog.w( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.attributedFor(target, Messages.get(this, "onhungry")) );
 		} else if (oldLevel < STARVING && level >= STARVING){
-			GLog.n( Messages.get(this, "onstarving") );
+			GLog.n( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.attributedFor(target, Messages.get(this, "onstarving")) );
 			target.damage( 1, this );
 		}
 

@@ -50,8 +50,17 @@ public class Swiftthistle extends Plant {
 	@Override
 	public void activate( Char ch ) {
 		if (ch != null) {
-			Buff.affect(ch, TimeBubble.class).reset();
-			if (ch instanceof Hero && ((Hero) ch).subClass == HeroSubClass.WARDEN){
+			//coop35 run 4 (owner-approved TIME-BENDING block): no time bubble
+			//on a player in a session, with the standard notice (on a mob it is
+			//inert, as vanilla). The plant is
+			//still consumed (it was stepped on); the warden's haste below is a
+			//speed buff and stays. Offline: unchanged
+			if (!com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.blockTimeBendingOnPlayer( ch, "Swiftthistle's time bubble" )) {
+				Buff.affect(ch, TimeBubble.class).reset();
+			}
+			//coop35 run 3/4: a Warden player 2 (his body) too
+			Hero warden = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch);
+			if (warden != null && warden.subClass == HeroSubClass.WARDEN){
 				Buff.affect(ch, Haste.class, 1f);
 			}
 		}

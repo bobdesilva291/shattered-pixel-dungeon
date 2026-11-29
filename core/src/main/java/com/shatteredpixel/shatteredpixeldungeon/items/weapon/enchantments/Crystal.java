@@ -57,7 +57,10 @@ public class Crystal extends Weapon.Enchantment {
 
 	@Override
 	public int proc(Weapon weapon, Char attacker, Char defender, int damage) {
-		if (attacker == Dungeon.hero || attacker instanceof DriedRose.GhostHero) {
+		//multiplayer fork (coop35 run 3): player 2's sheet is the attacker for
+		//his melee (PlayerAlly.attackProc); his crystal weapon wears too
+		if (attacker == Dungeon.hero || attacker instanceof com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero
+				|| attacker instanceof DriedRose.GhostHero) {
 			if (weapon instanceof MissileWeapon) {
 				setThrownWep(); //we piggyback on thrown weapon durability, don't change our own
 			} else {
@@ -221,13 +224,16 @@ public class Crystal extends Weapon.Enchantment {
 		@Override
 		public boolean act() {
 			if (Regeneration.regenOn()){
-				if (target instanceof Hero) {
-					for (Weapon w : ((Hero) target).belongings.getAllItems(Weapon.class)) {
+				//multiplayer fork (coop35 run 3): this buff sits on player 2's BODY
+				//(retargeted from his sheet); repair his own weapons
+				Hero holder = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target);
+				if (holder != null) {
+					for (Weapon w : holder.belongings.getAllItems(Weapon.class)) {
 						if (w.enchantment instanceof Crystal) {
 							((Crystal) w.enchantment).repair(w, false, 0.2f);
 						}
 					}
-					DriedRose rose = ((Hero) target).belongings.getItem(DriedRose.class);
+					DriedRose rose = holder.belongings.getItem(DriedRose.class);
 					if (rose != null && rose.ghostWeapon() != null && rose.ghostWeapon().enchantment instanceof Crystal){
 						((Crystal) rose.ghostWeapon().enchantment).repair(rose.ghostWeapon(), true, 0.2f);
 					}

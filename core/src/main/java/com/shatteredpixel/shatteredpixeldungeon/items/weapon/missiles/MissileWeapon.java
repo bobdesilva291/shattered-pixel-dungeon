@@ -100,7 +100,8 @@ abstract public class MissileWeapon extends Weapon {
 	@Override
 	public int min() {
 		if (Dungeon.hero != null){
-			return Math.max(0, min(buffedLvl() + RingOfSharpshooting.levelDamageBonus(Dungeon.hero)));
+			//multiplayer fork (coop35 run 3): the thrower's ring (holderOf: identity offline)
+			return Math.max(0, min(buffedLvl() + RingOfSharpshooting.levelDamageBonus(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.holderOf(this))));
 		} else {
 			return Math.max(0 , min( buffedLvl() ));
 		}
@@ -115,7 +116,7 @@ abstract public class MissileWeapon extends Weapon {
 	@Override
 	public int max() {
 		if (Dungeon.hero != null){
-			return Math.max(0, max( buffedLvl() + RingOfSharpshooting.levelDamageBonus(Dungeon.hero) ));
+			return Math.max(0, max( buffedLvl() + RingOfSharpshooting.levelDamageBonus(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.holderOf(this)) ));
 		} else {
 			return Math.max(0 , max( buffedLvl() ));
 		}
@@ -296,9 +297,11 @@ abstract public class MissileWeapon extends Weapon {
 
 	@Override
 	public int proc(Char attacker, Char defender, int damage) {
-		if (attacker == Dungeon.hero && Random.Int(3) < Dungeon.hero.pointsInTalent(Talent.SHARED_ENCHANTMENT)){
-			SpiritBow bow = Dungeon.hero.belongings.getItem(SpiritBow.class);
-			if (bow != null && bow.enchantment != null && Dungeon.hero.buff(MagicImmune.class) == null) {
+		//multiplayer fork (coop35): the thrower (player 2's sheet throws
+		//for him), was "attacker == Dungeon.hero": identical offline
+		if (attacker instanceof Hero && Random.Int(3) < ((Hero)attacker).pointsInTalent(Talent.SHARED_ENCHANTMENT)){
+			SpiritBow bow = ((Hero)attacker).belongings.getItem(SpiritBow.class);
+			if (bow != null && bow.enchantment != null && attacker.buff(MagicImmune.class) == null) {
 				if (bow.enchantment instanceof Crystal){
 					//crystal specifically needs to proc on the bow, but it's just based on dmg so it doesn't really matter
 					damage = bow.enchantment.proc(bow, attacker, defender, damage);
@@ -315,7 +318,7 @@ abstract public class MissileWeapon extends Weapon {
 		if (parent != null) parent.cursedKnown = true;
 
 		//instant ID with the right talent
-		if (attacker == Dungeon.hero && Dungeon.hero.pointsInTalent(Talent.SURVIVALISTS_INTUITION) == 2){
+		if (attacker instanceof Hero && ((Hero)attacker).pointsInTalent(Talent.SURVIVALISTS_INTUITION) == 2){
 			usesLeftToID = Math.min(usesLeftToID, 0);
 			availableUsesToID =  Math.max(usesLeftToID, 0);
 		}
@@ -338,8 +341,8 @@ abstract public class MissileWeapon extends Weapon {
 			parent.identify();
 		}
 
-		if (attacker == Dungeon.hero && !isIdentified() && ShardOfOblivion.passiveIDDisabled()){
-			Buff.prolong(Dungeon.hero, ShardOfOblivion.ThrownUseTracker.class, 50f);
+		if (attacker instanceof Hero && !isIdentified() && ShardOfOblivion.passiveIDDisabled()){
+			Buff.prolong(attacker, ShardOfOblivion.ThrownUseTracker.class, 50f);
 		}
 
 		return result;
@@ -455,8 +458,9 @@ abstract public class MissileWeapon extends Weapon {
 		float usages = baseUses * (float)(Math.pow(1.5f, level));
 
 		//+50%/75% durability
-		if (Dungeon.hero != null && Dungeon.hero.hasTalent(Talent.DURABLE_PROJECTILES)){
-			usages *= 1.25f + (0.25f*Dungeon.hero.pointsInTalent(Talent.DURABLE_PROJECTILES));
+		//multiplayer fork (coop35 run 3): the thrower's talent and ring
+		if (Dungeon.hero != null && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.holderOf(this).hasTalent(Talent.DURABLE_PROJECTILES)){
+			usages *= 1.25f + (0.25f*com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.holderOf(this).pointsInTalent(Talent.DURABLE_PROJECTILES));
 		}
 		if (holster) {
 			usages *= MagicalHolster.HOLSTER_DURABILITY_FACTOR;
@@ -466,7 +470,7 @@ abstract public class MissileWeapon extends Weapon {
 		usages /= augment.delayFactor(1f);
 
 		if (Dungeon.hero != null) {
-			usages *= RingOfSharpshooting.durabilityMultiplier( Dungeon.hero );
+			usages *= RingOfSharpshooting.durabilityMultiplier( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.holderOf(this) );
 		}
 
 		if (enchantment instanceof Crystal){
@@ -492,7 +496,7 @@ abstract public class MissileWeapon extends Weapon {
 			((Crystal) ench).setThrownWep();
 			//start repairing if thrown wep was already damaged
 			if (durability < MAX_DURABILITY) {
-				Buff.affect(Dungeon.hero, Crystal.CrystalRepair.class);
+				Buff.affect(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.holderOf(this), Crystal.CrystalRepair.class); //coop35 run 3: the holder
 			}
 		}
 		if (ench == null){

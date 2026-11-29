@@ -80,7 +80,7 @@ public class MagicalInfusion extends InventorySpell {
 		(curUser.sprite).operate(curUser.pos);
 
 		Sample.INSTANCE.play(Assets.Sounds.READ);
-		Invisibility.dispel();
+		Invisibility.dispel(curUser);
 
 		Catalog.countUse(curItem.getClass());
 		if (Random.Float() < ((Spell) curItem).talentChance) {

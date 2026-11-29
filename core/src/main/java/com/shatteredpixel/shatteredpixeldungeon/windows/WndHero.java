@@ -27,7 +27,9 @@ import com.shatteredpixel.shatteredpixeldungeon.SPDAction;
 import com.shatteredpixel.shatteredpixeldungeon.ShatteredPixelDungeon;
 import com.shatteredpixel.shatteredpixeldungeon.Statistics;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff;
+import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.GameScene;
 import com.shatteredpixel.shatteredpixeldungeon.scenes.PixelScene;
@@ -154,7 +156,11 @@ public class WndHero extends WndTabbed {
 			}
 			clear();
 			
-			Hero hero = Dungeon.hero;
+			//multiplayer fork (coop35 run 3): on the co-op guest, player 2's
+			//own sheet (level, class, STR, exp, talents); his live HP and
+			//shield come from his body on the map (CoopSession.uiBody)
+			Hero hero = CoopSession.uiHero();
+			Char body = CoopSession.uiBody();
 
 			IconTitle title = new IconTitle();
 			title.icon( HeroSprite.avatar(hero) );
@@ -192,8 +198,8 @@ public class WndHero extends WndTabbed {
 			if (strBonus > 0)           statSlot( Messages.get(this, "str"), hero.STR + " + " + strBonus );
 			else if (strBonus < 0)      statSlot( Messages.get(this, "str"), hero.STR + " - " + -strBonus );
 			else                        statSlot( Messages.get(this, "str"), hero.STR() );
-			if (hero.shielding() > 0)   statSlot( Messages.get(this, "health"), hero.HP + "+" + hero.shielding() + "/" + hero.HT );
-			else                        statSlot( Messages.get(this, "health"), (hero.HP) + "/" + hero.HT );
+			if (body.shielding() > 0)   statSlot( Messages.get(this, "health"), body.HP + "+" + body.shielding() + "/" + body.HT );
+			else                        statSlot( Messages.get(this, "health"), (body.HP) + "/" + body.HT );
 			statSlot( Messages.get(this, "exp"), hero.exp + "/" + hero.maxExp() );
 
 			pos += GAP;
@@ -302,7 +308,7 @@ public class WndHero extends WndTabbed {
 		
 		private void setupList() {
 			Component content = buffList.content();
-			for (Buff buff : Dungeon.hero.buffs()) {
+			for (Buff buff : CoopSession.uiBody().buffs()) {
 				if (buff.icon() != BuffIndicator.NONE) {
 					BuffSlot slot = new BuffSlot(buff);
 					slot.setRect(0, pos, WIDTH, slot.icon.height());

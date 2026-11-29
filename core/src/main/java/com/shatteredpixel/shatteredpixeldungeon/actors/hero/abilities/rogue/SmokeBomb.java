@@ -95,7 +95,7 @@ public class SmokeBomb extends ArmorAbility {
 			PathFinder.buildDistanceMap(hero.pos, BArray.or(Dungeon.level.passable, Dungeon.level.avoid, null), 6);
 
 			if ( PathFinder.distance[target] == Integer.MAX_VALUE ||
-					!Dungeon.level.heroFOV[target] ||
+					!com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target) || //coop35 run 4: the user's own FOV
 					(target != hero.pos && Actor.findChar( target ) != null)) {
 
 				GLog.w( Messages.get(this, "fov") );

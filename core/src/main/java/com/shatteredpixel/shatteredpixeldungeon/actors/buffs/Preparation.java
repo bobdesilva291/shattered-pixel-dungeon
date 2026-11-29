@@ -133,9 +133,13 @@ public class Preparation extends Buff implements ActionIndicator.Action {
 	
 	@Override
 	public boolean act() {
-		if (target.invisible > 0){
+		//multiplayer fork (coop35 run 3): invisibility is player 2's BODY's
+		//(this buff is kept on his sheet); his indicator action goes to the
+		//co-op record (ActionIndicator.setAction routes it). Identity offline
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).invisible > 0){
 			turnsInvis++;
-			if (AttackLevel.getLvl(turnsInvis).blinkDistance() > 0 && target == Dungeon.hero){
+			if (AttackLevel.getLvl(turnsInvis).blinkDistance() > 0 && (target == Dungeon.hero
+					|| target instanceof com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero)){
 				ActionIndicator.setAction(this);
 			}
 			spend(TICK);
@@ -245,6 +249,11 @@ public class Preparation extends Buff implements ActionIndicator.Action {
 		Image actionIco = new HeroIcon(this);
 		tintIcon(actionIco);
 		return actionIco;
+	}
+
+	//multiplayer fork (coop35 run 4): the meter's text (see Berserk)
+	public String coopMeterText() {
+		return Integer.toString(Math.min(9, turnsInvis));
 	}
 
 	@Override

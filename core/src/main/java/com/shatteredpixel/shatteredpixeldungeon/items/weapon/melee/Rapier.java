@@ -96,8 +96,8 @@ public class Rapier extends MeleeWeapon {
 
 		Char enemy = Actor.findChar(target);
 		//duelist can lunge out of her FOV, but this wastes the ability instead of cancelling if there is no target
-		if (Dungeon.level.heroFOV[target]) {
-			if (enemy == null || enemy == hero || hero.isCharmedBy(enemy)) {
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target)) { //coop35 run 4: the user's own FOV
+			if (enemy == null || com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.isSelf(hero, enemy) || hero.isCharmedBy(enemy)) {
 				GLog.w(Messages.get(wep, "ability_no_target"));
 				return;
 			}
@@ -154,7 +154,7 @@ public class Rapier extends MeleeWeapon {
 									wep.onAbilityKill(hero, enemy);
 								}
 							}
-							Invisibility.dispel();
+							Invisibility.dispel(hero);
 							hero.spendAndNext(hero.attackDelay());
 							wep.afterAbilityUsed(hero);
 						}

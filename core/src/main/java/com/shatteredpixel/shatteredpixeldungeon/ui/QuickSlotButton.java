@@ -98,7 +98,7 @@ public class QuickSlotButton extends Button {
 					}
 				} else {
 					Item item = select(slotNum);
-					if (Dungeon.hero.belongings.contains(item) && !GameScene.cancel() && !CoopSession.blockItemUse()) {
+					if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.contains(item) && !GameScene.cancel() && !CoopSession.routeItemAction(item, item.defaultAction())) {
 						GameScene.centerNextWndOnInvPane();
 						item.execute(Dungeon.hero);
 						if (item.usesTargeting) {
@@ -305,7 +305,7 @@ public class QuickSlotButton extends Button {
 	
 	private void enableSlot() {
 		slot.enable(Dungeon.quickslot.isNonePlaceholder( slotNum )
-				&& (!Dungeon.hero.belongings.lostInventory() || Dungeon.quickslot.getItem(slotNum).keptThroughLostInventory()));
+				&& (!com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.lostInventory() || Dungeon.quickslot.getItem(slotNum).keptThroughLostInventory()));
 	}
 
 	public void slotMargins( int left, int top, int right, int bottom){

@@ -499,7 +499,7 @@ public class Hero extends Char {
 		//TODO improve this!
 		belongings.thrownWeapon = wep;
 		boolean hit = attack( enemy );
-		Invisibility.dispel();
+		Invisibility.dispel(this); //coop35 run 4: the shooter (player 2's sheet for his throws)
 		belongings.thrownWeapon = null;
 
 		if (hit && subClass == HeroSubClass.GLADIATOR && wasEnemy){
@@ -747,11 +747,14 @@ public class Hero extends Char {
 		}
 		
 		Momentum momentum = buff(Momentum.class);
+		//multiplayer fork (coop35): the sprint visual is HeroSprite-only;
+		//player 2's sheet evaluates this formula with his body's sprite
+		//(behavior-identical for the hero, whose sprite is a HeroSprite)
 		if (momentum != null){
-			((HeroSprite)sprite).sprint( momentum.freerunning() ? 1.5f : 1f );
+			if (sprite instanceof HeroSprite) ((HeroSprite)sprite).sprint( momentum.freerunning() ? 1.5f : 1f );
 			speed *= momentum.speedMultiplier();
 		} else {
-			((HeroSprite)sprite).sprint( 1f );
+			if (sprite instanceof HeroSprite) ((HeroSprite)sprite).sprint( 1f );
 		}
 
 		NaturesPower.naturesPowerTracker natStrength = buff(NaturesPower.naturesPowerTracker.class);
@@ -786,7 +789,9 @@ public class Hero extends Char {
 			return true;
 		}
 
-		KindOfWeapon wep = Dungeon.hero.belongings.attackingWeapon();
+		//multiplayer fork (coop35): this character's own weapon (was
+		//Dungeon.hero's; identical for the hero, correct for player 2's sheet)
+		KindOfWeapon wep = belongings.attackingWeapon();
 
 		if (wep != null){
 			return wep.canReach(this, enemy.pos);
@@ -2491,7 +2496,7 @@ public class Hero extends Char {
 
 				GLog.newLine();
 				GLog.p( CoopSession.active
-						? CoopSession.attributed(false, Messages.get(this, "level_cap"))
+						? CoopSession.attributed(this instanceof com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero, Messages.get(this, "level_cap"))
 						: Messages.get(this, "level_cap"));
 				Sample.INSTANCE.play( Assets.Sounds.LEVELUP );
 			}
@@ -2588,13 +2593,6 @@ public class Hero extends Char {
 	@Override
 	public void die( Object cause ) {
 
-		//multiplayer fork (coop34, W5): with the downed/revive option on
-		//and player 2 alive, the hero is downed instead (no ankh use, no
-		//game over, no rankings entry); see CoopSession.tryDownHero
-		if (CoopSession.tryDownHero( this, cause )) {
-			return;
-		}
-		
 		curAction = null;
 
 		Ankh ankh = null;
@@ -2655,6 +2653,17 @@ public class Hero extends Char {
 				}
 
 			}
+			return;
+		}
+
+		//multiplayer fork (coop34 W5, moved by coop35 W4): with the
+		//downed/revive option on and player 2 alive, the hero is downed
+		//instead of dying (no game over, no rankings entry); see
+		//CoopSession.tryDownHero. coop35: this now runs AFTER the ankh
+		//above, so the holder's death trigger resolves first (owner
+		//rule); offline / toggle off this returns false and the order
+		//is irrelevant (vanilla)
+		if (CoopSession.tryDownHero( this, cause )) {
 			return;
 		}
 		
@@ -2793,7 +2802,7 @@ public class Hero extends Char {
 
 		boolean hit = attack(attackTarget);
 		
-		Invisibility.dispel();
+		Invisibility.dispel(this); //coop35 run 4: the attacker
 		spend( attackDelay() );
 
 		if (hit && subClass == HeroSubClass.GLADIATOR && wasEnemy){

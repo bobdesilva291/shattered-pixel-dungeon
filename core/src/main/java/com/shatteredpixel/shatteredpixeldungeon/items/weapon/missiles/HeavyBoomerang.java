@@ -71,14 +71,14 @@ public class HeavyBoomerang extends MissileWeapon {
 	protected void rangedHit(Char enemy, int cell) {
 		decrementDurability();
 		if (durability > 0){
-			Buff.append(Dungeon.hero, CircleBack.class).setup(this, cell, Dungeon.hero.pos, Dungeon.depth, Dungeon.branch);
+			Buff.append(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(curUser), CircleBack.class).setup(this, cell, com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(curUser).pos, Dungeon.depth, Dungeon.branch);
 		}
 	}
 	
 	@Override
 	protected void rangedMiss(int cell) {
 		parent = null;
-		Buff.append(Dungeon.hero, CircleBack.class).setup(this, cell, Dungeon.hero.pos, Dungeon.depth, Dungeon.branch);
+		Buff.append(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(curUser), CircleBack.class).setup(this, cell, com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(curUser).pos, Dungeon.depth, Dungeon.branch);
 	}
 	
 	public static class CircleBack extends Buff {
@@ -135,13 +135,13 @@ public class HeavyBoomerang extends MissileWeapon {
 											boomerang.circlingBack = true;
 											if (returnTarget == target){
 												if (!boomerang.spawnedForEffect) {
-													if (!(target instanceof Hero) || !boomerang.doPickUp((Hero) target)) {
+													if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target) == null || !boomerang.doPickUp(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target))) {
 														Dungeon.level.drop(boomerang, returnPos).sprite.drop();
 													}
 												}
 												
 											} else if (returnTarget != null){
-												if (((Hero)target).shoot( returnTarget, boomerang )) {
+												if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target) != null && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target).shoot( returnTarget, boomerang )) {
 													boomerang.decrementDurability();
 												}
 												if (!boomerang.spawnedForEffect && boomerang.durability > 0) {

@@ -59,7 +59,7 @@ public abstract class TargetedSpell extends Spell {
 
 	protected void onSpellused(){
 		detach( curUser.belongings.backpack );
-		Invisibility.dispel();
+		Invisibility.dispel(curUser);
 		updateQuickslot();
 		curUser.spendAndNext( timeToCast() );
 		Catalog.countUse(getClass());

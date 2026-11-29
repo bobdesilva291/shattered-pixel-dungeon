@@ -117,7 +117,7 @@ public class SpectralBlades extends ArmorAbility {
 					hero.attack( ch, dmgMulti, 0, accmulti );
 					callbacks.remove( this );
 					if (callbacks.isEmpty()) {
-						Invisibility.dispel();
+						Invisibility.dispel(hero); //coop35 run 4: the user
 						hero.spendAndNext( hero.attackDelay() );
 					}
 				}

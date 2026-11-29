@@ -65,7 +65,7 @@ public class WndQuickBag extends Window {
 
 		ArrayList<Item> items = new ArrayList<>();
 
-		for (Item i : bag == null ? Dungeon.hero.belongings : bag){
+		for (Item i : bag == null ? com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings : bag){
 			if (i.defaultAction() == null){
 				continue;
 			}
@@ -73,9 +73,9 @@ public class WndQuickBag extends Window {
 				continue;
 			}
 			if (i instanceof Artifact
-					&& !i.isEquipped(Dungeon.hero)
-					&& (!(i instanceof CloakOfShadows) || !Dungeon.hero.hasTalent(Talent.LIGHT_CLOAK))
-					&& (!(i instanceof HolyTome) || !Dungeon.hero.hasTalent(Talent.LIGHT_READING))){
+					&& !i.isEquipped(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero())
+					&& (!(i instanceof CloakOfShadows) || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().hasTalent(Talent.LIGHT_CLOAK))
+					&& (!(i instanceof HolyTome) || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().hasTalent(Talent.LIGHT_READING))){
 				continue;
 			}
 			items.add(i);
@@ -99,13 +99,13 @@ public class WndQuickBag extends Window {
 			InventorySlot slot = new InventorySlot(i){
 				@Override
 				protected void onClick() {
-					if (Dungeon.hero == null || !Dungeon.hero.isAlive() || !Dungeon.hero.belongings.contains(item)){
+					if (Dungeon.hero == null || !Dungeon.hero.isAlive() || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.contains(item)){
 						Game.scene().addToFront(new WndUseItem(WndQuickBag.this, item));
 						return;
 					}
 
 					hide();
-					if (CoopSession.blockItemUse()) return;
+					if (CoopSession.routeItemAction(item, item.defaultAction())) return;
 					item.execute(Dungeon.hero);
 					if (item.usesTargeting && bag != null){
 						int idx = Dungeon.quickslot.getSlot(WndQuickBag.bag);
@@ -165,9 +165,9 @@ public class WndQuickBag extends Window {
 	public static final Comparator<Item> quickBagComparator = new Comparator<Item>() {
 		@Override
 		public int compare( Item lhs, Item rhs ) {
-			if (lhs.isEquipped(Dungeon.hero) && !rhs.isEquipped(Dungeon.hero)){
+			if (lhs.isEquipped(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero()) && !rhs.isEquipped(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero())){
 				return -1;
-			} else if (!lhs.isEquipped(Dungeon.hero) && rhs.isEquipped(Dungeon.hero)){
+			} else if (!lhs.isEquipped(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero()) && rhs.isEquipped(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero())){
 				return 1;
 			} else {
 				return Generator.Category.order(lhs) - Generator.Category.order(rhs);

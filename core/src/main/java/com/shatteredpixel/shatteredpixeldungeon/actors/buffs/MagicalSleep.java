@@ -24,6 +24,7 @@ package com.shatteredpixel.shatteredpixeldungeon.actors.buffs;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
+import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
 import com.shatteredpixel.shatteredpixeldungeon.sprites.CharSprite;
 import com.shatteredpixel.shatteredpixeldungeon.ui.BuffIndicator;
@@ -37,7 +38,8 @@ public class MagicalSleep extends Buff {
 	public boolean attachTo( Char target ) {
 		if (!target.isImmune(Sleep.class) && super.attachTo( target )) {
 			
-			target.paralysed++;
+			//coop35 run 4: the holder's counter (player 2's body for his sheet)
+			this.target.paralysed++;
 			
 			if (target.alignment == Char.Alignment.ALLY) {
 				if (target.HP == target.HT) {
@@ -49,7 +51,8 @@ public class MagicalSleep extends Buff {
 				}
 			}
 
-			if (target instanceof Mob) {
+			//coop35 run 4: player 2's body sleeps like the hero, not like a mob
+			if (target instanceof Mob && !(target instanceof PlayerAlly)) {
 				((Mob) target).state = ((Mob) target).SLEEPING;
 			}
 
@@ -61,7 +64,7 @@ public class MagicalSleep extends Buff {
 
 	@Override
 	public boolean act(){
-		if (target instanceof Mob && ((Mob) target).state != ((Mob) target).SLEEPING){
+		if (target instanceof Mob && !(target instanceof PlayerAlly) && ((Mob) target).state != ((Mob) target).SLEEPING){
 			detach();
 			return true;
 		}
@@ -84,7 +87,7 @@ public class MagicalSleep extends Buff {
 		}
 		if (target instanceof Hero) {
 			((Hero) target).resting = false;
-		} else if (target instanceof Mob && target.alignment == Char.Alignment.ALLY && ((Mob) target).state == ((Mob) target).SLEEPING){
+		} else if (target instanceof Mob && !(target instanceof PlayerAlly) && target.alignment == Char.Alignment.ALLY && ((Mob) target).state == ((Mob) target).SLEEPING){
 			((Mob) target).state = ((Mob) target).WANDERING;
 		}
 		super.detach();

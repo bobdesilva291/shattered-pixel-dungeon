@@ -139,9 +139,12 @@ abstract public class Weapon extends KindOfWeapon {
 		if (attacker.buff(MagicImmune.class) == null) {
 			Enchantment trinityEnchant = null;
 			//only when it's the hero or a char that uses the hero's weapon
-			if (Dungeon.hero.buff(BodyForm.BodyFormBuff.class) != null && this instanceof MeleeWeapon
-					&& (attacker == Dungeon.hero || attacker instanceof MirrorImage || attacker instanceof ShadowClone.ShadowAlly)){
-				trinityEnchant = Dungeon.hero.buff(BodyForm.BodyFormBuff.class).enchant();
+			//coop35 run 4: a player's own Body Form (player 2's sheet attacks as
+			//a Hero); images/clones keep the hero's, as vanilla. Offline: identical
+			Hero bfHero = attacker instanceof Hero ? (Hero) attacker : Dungeon.hero;
+			if (bfHero.buff(BodyForm.BodyFormBuff.class) != null && this instanceof MeleeWeapon
+					&& (attacker instanceof Hero || attacker instanceof MirrorImage || attacker instanceof ShadowClone.ShadowAlly)){
+				trinityEnchant = bfHero.buff(BodyForm.BodyFormBuff.class).enchant();
 				if (enchantment != null && trinityEnchant != null && trinityEnchant.getClass() == enchantment.getClass()){
 					trinityEnchant = null;
 				}
@@ -185,8 +188,10 @@ abstract public class Weapon extends KindOfWeapon {
 			return damage;
 		}
 		
-		if (!levelKnown && attacker == Dungeon.hero) {
-			float uses = Math.min( availableUsesToID, Talent.itemIDSpeedFactor(Dungeon.hero, this) );
+		//coop35 run 4: either player's use counts toward ID (identification is
+		//team-shared), at the user's own talent speed. Offline: identical
+		if (!levelKnown && attacker instanceof Hero) {
+			float uses = Math.min( availableUsesToID, Talent.itemIDSpeedFactor((Hero) attacker, this) );
 			availableUsesToID -= uses;
 			usesLeftToID -= uses;
 			if (usesLeftToID <= 0) {
@@ -566,12 +571,15 @@ abstract public class Weapon extends KindOfWeapon {
 				attacker.buff(ElementalStrike.DirectedPowerTracker.class).detach();
 			}
 
+			//coop35 run 4: these trackers live on player 2's BODY, which may be
+			//the attacker passed here; read his sheet's talents (no cast)
+			Hero talentHero = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(attacker);
 			if (attacker.buff(Talent.SpiritBladesTracker.class) != null
-					&& ((Hero)attacker).pointsInTalent(Talent.SPIRIT_BLADES) == 4){
+					&& talentHero != null && talentHero.pointsInTalent(Talent.SPIRIT_BLADES) == 4){
 				multi += 0.1f;
 			}
 			if (attacker.buff(Talent.StrikingWaveTracker.class) != null
-					&& ((Hero)attacker).pointsInTalent(Talent.STRIKING_WAVE) == 4){
+					&& talentHero != null && talentHero.pointsInTalent(Talent.STRIKING_WAVE) == 4){
 				multi += 0.2f;
 			}
 

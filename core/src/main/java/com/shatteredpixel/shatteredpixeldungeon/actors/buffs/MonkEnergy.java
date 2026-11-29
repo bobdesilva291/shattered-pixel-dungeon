@@ -359,7 +359,7 @@ public class MonkEnergy extends Buff implements ActionIndicator.Action {
 				}
 
 				Char enemy = Actor.findChar(target);
-				if (enemy == null || enemy == hero || hero.isCharmedBy(enemy) || !Dungeon.level.heroFOV[target]) {
+				if (enemy == null || com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.isSelf(hero, enemy) || hero.isCharmedBy(enemy) || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target)) { //coop35 run 4: the user's own FOV
 					GLog.w(Messages.get(MeleeWeapon.class, "ability_no_target"));
 					return;
 				}
@@ -389,7 +389,7 @@ public class MonkEnergy extends Buff implements ActionIndicator.Action {
 								@Override
 								public void call() {
 									hero.attack(enemy, 1.5f, 0, Char.INFINITE_ACCURACY);
-									Invisibility.dispel();
+									Invisibility.dispel(hero); //coop35 run 4: the user
 									hero.next();
 									tracker.detach();
 									Buff.affect(hero, MonkEnergy.class).abilityUsed(Flurry.this);
@@ -400,7 +400,7 @@ public class MonkEnergy extends Buff implements ActionIndicator.Action {
 								}
 							});
 						} else {
-							Invisibility.dispel();
+							Invisibility.dispel(hero); //coop35 run 4: the user
 							hero.next();
 							tracker.detach();
 							Buff.affect(hero, MonkEnergy.class).abilityUsed(Flurry.this);
@@ -555,7 +555,7 @@ public class MonkEnergy extends Buff implements ActionIndicator.Action {
 				}
 
 				Char enemy = Actor.findChar(target);
-				if (enemy == null || enemy == hero || hero.isCharmedBy(enemy) || !Dungeon.level.heroFOV[target]) {
+				if (enemy == null || com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.isSelf(hero, enemy) || hero.isCharmedBy(enemy) || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target)) { //coop35 run 4: the user's own FOV
 					GLog.w(Messages.get(MeleeWeapon.class, "ability_no_target"));
 					return;
 				}
@@ -590,7 +590,7 @@ public class MonkEnergy extends Buff implements ActionIndicator.Action {
 								Buff.affect(enemy, Paralysis.class, Math.min( 6, trajectory.dist));
 							}
 						}
-						Invisibility.dispel();
+						Invisibility.dispel(hero); //coop35 run 4: the user
 						hero.spendAndNext(hero.attackDelay());
 						tracker.detach();
 						Buff.affect(hero, MonkEnergy.class).abilityUsed(DragonKick.this);

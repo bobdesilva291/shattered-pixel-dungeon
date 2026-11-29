@@ -84,10 +84,10 @@ public class Ratmogrify extends ArmorAbility {
 
 		Char ch = Actor.findChar(target);
 
-		if (ch == null || !Dungeon.level.heroFOV[target]) {
+		if (ch == null || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target)) { //coop35 run 4: the user's own FOV
 			GLog.w(Messages.get(this, "no_target"));
 			return;
-		} else if (ch == hero){
+		} else if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.isSelf(hero, ch)){ //coop35 run 4: player 2's body is himself
 			if (!hero.hasTalent(Talent.RATFORCEMENTS)){
 				GLog.w(Messages.get(this, "self_target"));
 				return;
@@ -173,7 +173,7 @@ public class Ratmogrify extends ArmorAbility {
 
 		armor.charge -= chargeUse(hero);
 		armor.updateQuickslot();
-		Invisibility.dispel();
+		Invisibility.dispel(hero); //coop35 run 4: the user
 		hero.spendAndNext(Actor.TICK);
 
 	}

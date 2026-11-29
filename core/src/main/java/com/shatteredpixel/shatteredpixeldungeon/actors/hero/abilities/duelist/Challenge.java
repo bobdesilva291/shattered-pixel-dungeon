@@ -90,7 +90,7 @@ public class Challenge extends ArmorAbility {
 		}
 
 		Char targetCh = Actor.findChar(target);
-		if (targetCh == null || !Dungeon.level.heroFOV[target]){
+		if (targetCh == null || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target)){ //coop35 run 4: the user's own FOV
 			GLog.w(Messages.get(this, "no_target"));
 			return;
 		}
@@ -182,7 +182,7 @@ public class Challenge extends ArmorAbility {
 
 		armor.charge -= chargeUse( hero );
 		armor.updateQuickslot();
-		Invisibility.dispel();
+		Invisibility.dispel(hero); //coop35 run 4: the user
 		hero.sprite.zap(target);
 
 		hero.next();

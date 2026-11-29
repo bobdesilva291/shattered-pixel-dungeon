@@ -43,7 +43,7 @@ public class Sorrowmoss extends Plant {
 	
 	@Override
 	public void activate( Char ch ) {
-		if (ch instanceof Hero && ((Hero) ch).subClass == HeroSubClass.WARDEN){
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch) != null && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch).subClass == HeroSubClass.WARDEN /*coop35 run 3: player 2's body too*/){
 			Buff.affect(ch, ToxicImbue.class).set(ToxicImbue.DURATION*0.3f);
 		}
 		

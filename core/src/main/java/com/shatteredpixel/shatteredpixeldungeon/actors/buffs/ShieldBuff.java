@@ -45,7 +45,8 @@ public abstract class ShieldBuff extends Buff {
 	@Override
 	public boolean attachTo(Char target) {
 		if (super.attachTo(target)) {
-			target.needsShieldUpdate = true;
+			//multiplayer fork (coop35 run 3): player 2's body, not his sheet
+			com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).needsShieldUpdate = true;
 			return true;
 		} else {
 			return false;

@@ -232,7 +232,7 @@ public class ElementalStrike extends ArmorAbility {
 
 				perCharEffect(cone, hero, enemy, finalEnchantment);
 
-				Invisibility.dispel();
+				Invisibility.dispel(hero); //coop35 run 4: the user
 				hero.spendAndNext(hero.attackDelay());
 			}
 		});

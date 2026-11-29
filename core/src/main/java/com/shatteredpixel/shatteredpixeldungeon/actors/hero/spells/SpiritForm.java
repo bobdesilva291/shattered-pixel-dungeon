@@ -244,7 +244,12 @@ public class SpiritForm extends ClericSpell {
 			GameScene.selectCell(((TalismanOfForesight) effect).scry);
 
 		} else if (effect instanceof TimekeepersHourglass){
-			Buff.affect(Dungeon.hero, Swiftthistle.TimeBubble.class).reset(artifactLevel());
+			//coop35 run 4 (owner-approved TIME-BENDING block): the same time
+			//bubble as Swiftthistle's, blocked on a player in a session with
+			//the standard notice; the turn is still spent. Offline: unchanged
+			if (!com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.blockTimeBendingOnPlayer(Dungeon.hero, "The time bubble")) {
+				Buff.affect(Dungeon.hero, Swiftthistle.TimeBubble.class).reset(artifactLevel());
+			}
 			Dungeon.hero.spendAndNext(1f);
 
 		} else if (effect instanceof UnstableSpellbook){

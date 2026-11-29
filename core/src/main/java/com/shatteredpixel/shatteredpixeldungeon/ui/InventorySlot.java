@@ -76,13 +76,13 @@ public class InventorySlot extends ItemSlot {
 
 		if (item != null) {
 
-			boolean equipped = item.isEquipped(Dungeon.hero) ||
-					item == Dungeon.hero.belongings.weapon ||
-					item == Dungeon.hero.belongings.armor ||
-					item == Dungeon.hero.belongings.artifact ||
-					item == Dungeon.hero.belongings.misc ||
-					item == Dungeon.hero.belongings.ring ||
-					item == Dungeon.hero.belongings.secondWep;
+			boolean equipped = item.isEquipped(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero()) ||
+					item == com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.weapon ||
+					item == com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.armor ||
+					item == com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.artifact ||
+					item == com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.misc ||
+					item == com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.ring ||
+					item == com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.secondWep;
 
 			bg.texture( TextureCache.createSolid( equipped ? EQUIPPED : NORMAL ) );
 			bg.resetColor();
@@ -102,7 +102,7 @@ public class InventorySlot extends ItemSlot {
 
 			if (item.name() == null) {
 				enable( false );
-			} else if (Dungeon.hero.belongings.lostInventory()
+			} else if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.lostInventory()
 					&& !item.keptThroughLostInventory()){
 				enable(false);
 			}

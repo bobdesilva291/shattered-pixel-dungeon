@@ -42,7 +42,9 @@ public class Levitation extends FlavourBuff {
 	@Override
 	public boolean attachTo( Char target ) {
 		if (super.attachTo( target )) {
-			target.flying = true;
+			//multiplayer fork (coop35 run 3): the body on the map (player 2's sheet
+			//passes itself here; the field must change on his body). Identity otherwise
+			com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).flying = true;
 			Roots.detach( target, Roots.class );
 			return true;
 		} else {

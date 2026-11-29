@@ -87,7 +87,7 @@ public class Mace extends MeleeWeapon {
 		}
 
 		Char enemy = Actor.findChar(target);
-		if (enemy == null || enemy == hero || hero.isCharmedBy(enemy) || !Dungeon.level.heroFOV[target]) {
+		if (enemy == null || com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.isSelf(hero, enemy) || hero.isCharmedBy(enemy) || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target)) { //coop35 run 4: the user's own FOV
 			GLog.w(Messages.get(wep, "ability_no_target"));
 			return;
 		}
@@ -121,7 +121,7 @@ public class Mace extends MeleeWeapon {
 						wep.onAbilityKill(hero, enemy);
 					}
 				}
-				Invisibility.dispel();
+				Invisibility.dispel(hero);
 				hero.spendAndNext(hero.attackDelay());
 				wep.afterAbilityUsed(hero);
 			}

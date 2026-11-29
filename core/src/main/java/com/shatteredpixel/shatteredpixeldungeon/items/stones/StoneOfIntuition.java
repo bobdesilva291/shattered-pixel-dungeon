@@ -91,7 +91,14 @@ public class StoneOfIntuition extends InventoryStone {
 	
 	private static Class curGuess = null;
 
-	public class WndGuess extends Window {
+	public class WndGuess extends Window implements com.shatteredpixel.shatteredpixeldungeon.coop.CoopRelayWindow {
+
+		//multiplayer fork (coop35 run 4): the guessable classes and the
+		//guess button's action, recorded so player 2's copy can be relayed
+		//to the guest (one relayed choice = pick + confirm)
+		private final ArrayList<Class<? extends Item>> coopGuesses = new ArrayList<>();
+		private Runnable coopConfirm;
+		private String coopTitleText;
 		
 		private static final int WIDTH = 120;
 		private static final int BTN_SIZE = 20;
@@ -110,10 +117,8 @@ public class StoneOfIntuition extends InventoryStone {
 			text.maxWidth( WIDTH );
 			add(text);
 			
-			final RedButton guess = new RedButton(""){
-				@Override
-				protected void onClick() {
-					super.onClick();
+			coopTitleText = Messages.titleCase(item.name());
+			coopConfirm = () -> {
 					useAnimation();
 					if (item.getClass() == curGuess){
 						if (item instanceof Ring){
@@ -139,6 +144,12 @@ public class StoneOfIntuition extends InventoryStone {
 					}
 					curGuess = null;
 					hide();
+			};
+			final RedButton guess = new RedButton(""){
+				@Override
+				protected void onClick() {
+					super.onClick();
+					coopConfirm.run();
 				}
 			};
 			guess.visible = false;
@@ -188,6 +199,7 @@ public class StoneOfIntuition extends InventoryStone {
 				left = (WIDTH - BTN_SIZE*((unIDed.size()+1)/2))/2f;
 			}
 			
+			coopGuesses.addAll(unIDed);
 			for (final Class<?extends Item> i : unIDed){
 
 				IconButton btn = new IconButton(){
@@ -219,6 +231,32 @@ public class StoneOfIntuition extends InventoryStone {
 			
 			resize(WIDTH, 100);
 			
+		}
+
+		//multiplayer fork (coop35 run 4): CoopRelayWindow
+		@Override
+		public String coopTitle() { return coopTitleText; }
+
+		@Override
+		public String coopMessage() { return Messages.get(this, "text"); }
+
+		@Override
+		public String[] coopOptions() {
+			String[] o = new String[coopGuesses.size()];
+			for (int k = 0; k < o.length; k++) {
+				o[k] = Messages.titleCase(Messages.get(coopGuesses.get(k), "name"));
+			}
+			return o;
+		}
+
+		@Override
+		public boolean coopEnabled( int index ) { return true; }
+
+		@Override
+		public void coopSelect( int index ) {
+			if (index < 0 || index >= coopGuesses.size() || coopConfirm == null) return;
+			curGuess = coopGuesses.get(index);
+			coopConfirm.run();
 		}
 
 	}

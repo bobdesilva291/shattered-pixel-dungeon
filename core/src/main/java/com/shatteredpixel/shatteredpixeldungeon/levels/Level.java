@@ -1168,6 +1168,20 @@ public abstract class Level implements Bundlable {
 	}
 	
 	public void occupyCell( Char ch ){
+		//multiplayer fork (coop35 run 3): player 2's SHEET is never on the
+		//map. Item and ability code that moves "the hero" (Rapier lunge,
+		//Dagger sneak, chains pull, blink, teleports, Preparation) writes the
+		//sheet's pos and then occupies the cell: move his BODY there and let
+		//the body occupy it (traps, plants, webs, doors and pits act on the
+		//character that is actually on the map; under the co-op swap a pit
+		//would otherwise have run Chasm.heroFall, player 1's floor fall).
+		//Never true outside a co-op session's player 2 sheet.
+		if (ch instanceof com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero
+				&& ((com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero) ch).body() != null){
+			Char body = ((com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero) ch).body();
+			((com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero) ch).syncToBody();
+			ch = body;
+		}
 		if (!ch.isImmune(Web.class) && Blob.volumeAt(ch.pos, Web.class) > 0){
 			blobs.get(Web.class).clear(ch.pos);
 			Web.affectChar( ch );

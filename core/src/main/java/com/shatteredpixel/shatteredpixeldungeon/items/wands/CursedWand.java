@@ -26,6 +26,7 @@ import com.shatteredpixel.shatteredpixeldungeon.Badges;
 import com.shatteredpixel.shatteredpixeldungeon.Challenges;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.ShatteredPixelDungeon;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.blobs.Blob;
@@ -691,7 +692,10 @@ public class CursedWand {
 		@Override
 		public boolean valid(Item origin, Char user, Ballistica bolt, boolean positiveOnly) {
 			Char ch = Actor.findChar( bolt.collisionPos );
+			//multiplayer fork (coop35 run 3): never player 2's body either
+			//(a player turned into a sheep would vanish from the session)
 			if (ch != null && !(ch instanceof Hero)
+					&& com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch) == null
 					//ignores bosses, questgivers, rat king, etc.
 					&& !ch.properties().contains(Char.Property.BOSS)
 					&& !ch.properties().contains(Char.Property.MINIBOSS)
@@ -1208,10 +1212,19 @@ public class CursedWand {
 		}
 	}
 
+	//coop35 run 4: who carries a cursed effect's delayed timer buff: the
+	//zapping player's body (player 2's for his sheet), else the hero as
+	//vanilla. Offline the user is the hero, or a non-player: unchanged
+	private static Char timerHolder( Char user ) {
+		return CoopSession.heroOf(user) != null ? CoopSession.bodyOf(user) : Dungeon.hero;
+	}
+
 	public static class SuperNova extends CursedEffect {
 		@Override
 		public boolean effect(Item origin, Char user, Ballistica bolt, boolean positiveOnly) {
-			SuperNovaTracker nova = Buff.append(Dungeon.hero, SuperNovaTracker.class);
+			//coop35 run 4: the timer rides the zapping player's own body (it was
+			//always player 1's). A non-player user keeps vanilla's hero
+			SuperNovaTracker nova = Buff.append(timerHolder(user), SuperNovaTracker.class);
 			nova.pos = bolt.collisionPos;
 			nova.harmsAllies = !positiveOnly;
 			if (positiveOnly){
@@ -1254,7 +1267,7 @@ public class CursedWand {
 					}
 				}
 			}
-			PitfallTrap.DelayedPit p = Buff.append(Dungeon.hero, PitfallTrap.DelayedPit.class, 1);
+			PitfallTrap.DelayedPit p = Buff.append(timerHolder(user), PitfallTrap.DelayedPit.class, 1); //coop35 run 4
 			p.depth = Dungeon.depth;
 			p.branch = Dungeon.branch;
 			p.setPositions(positions);

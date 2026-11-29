@@ -234,7 +234,7 @@ abstract public class ClassArmor extends Armor {
 								if (hero.belongings.armor == armor){
 									hero.belongings.armor = null;
 									if (hero.sprite instanceof HeroSprite) {
-										((HeroSprite) hero.sprite).updateArmor();
+										com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.updateArmorSprite(hero.sprite);
 									}
 								}
 								level(armor.trueLevel());

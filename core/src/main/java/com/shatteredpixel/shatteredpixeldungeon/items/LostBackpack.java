@@ -46,6 +46,14 @@ public class LostBackpack extends Item {
 
 	@Override
 	public boolean doPickUp(Hero hero, int pos) {
+		//multiplayer fork (coop35, W4): only the player who lost their pack
+		//(an unblessed ankh) may reclaim it; the partner picking it up would
+		//consume it and the owner's items would be gone for good. Vanilla's
+		//only picker is the hero who lost it, so this never fires offline
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.active
+				&& hero.buff(LostInventory.class) == null){
+			return false;
+		}
 		if (hero.buff(LostInventory.class) != null){
 			hero.buff(LostInventory.class).detach();
 		}
@@ -79,7 +87,7 @@ public class LostBackpack extends Item {
 		Sample.INSTANCE.play( Assets.Sounds.DEWDROP );
 		hero.spendAndNextOutsideAction(pickupDelay());
 		GameScene.pickUp( this, pos );
-		((HeroSprite)hero.sprite).updateArmor();
+		com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.updateArmorSprite(hero.sprite);
 
 		Notes.remove(Notes.Landmark.LOST_PACK);
 		return true;

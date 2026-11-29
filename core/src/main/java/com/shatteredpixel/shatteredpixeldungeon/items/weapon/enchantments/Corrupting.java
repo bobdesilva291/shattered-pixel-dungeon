@@ -90,7 +90,11 @@ public class Corrupting extends Weapon.Enchantment {
 					Corruption.corruptionHeal(corrupted);
 					Buff.affect(corrupted, Corruption.class);
 
-					if (powerMulti > 1.1f) {
+					//coop35 run 4 (owner-approved TIME-BENDING block): the bonus
+					//Adrenaline is skipped in a session, with the standard notice;
+					//the corruption itself still happens. Offline: unchanged
+					if (powerMulti > 1.1f
+							&& !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.blockTimeBending( null, "Corrupting's adrenaline" )) {
 						//1 turn of adrenaline for each 20% above 100% proc rate
 						Buff.affect(corrupted, Adrenaline.class, Math.round(5 * (powerMulti - 1f)));
 					}

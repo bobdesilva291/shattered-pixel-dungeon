@@ -27,6 +27,8 @@ import com.shatteredpixel.shatteredpixeldungeon.SPDAction;
 import com.shatteredpixel.shatteredpixeldungeon.Statistics;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Actor;
 import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly;
 import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.effects.CircleArc;
@@ -377,27 +379,39 @@ public class StatusPane extends Component {
 		}
 
 		if (large) {
-			exp.scale.x = (128 / exp.width) * Dungeon.hero.exp / Dungeon.hero.maxExp();
+			exp.scale.x = (128 / exp.width) * CoopSession.uiHero().exp / CoopSession.uiHero().maxExp();
 
 			hpText.measure();
 			hpText.x = hp.x + (128 - hpText.width())/2f;
 
-			expText.text(Dungeon.hero.exp + "/" + Dungeon.hero.maxExp());
+			expText.text(CoopSession.uiHero().exp + "/" + CoopSession.uiHero().maxExp());
 			expText.measure();
 			expText.x = hp.x + (128 - expText.width())/2f;
 
 		} else {
-			exp.scale.x = ((17 + heroPaneExtraWidth) / exp.width) * Dungeon.hero.exp / Dungeon.hero.maxExp();
-			expText.text(Dungeon.hero.exp + "/" + Dungeon.hero.maxExp());
+			exp.scale.x = ((17 + heroPaneExtraWidth) / exp.width) * CoopSession.uiHero().exp / CoopSession.uiHero().maxExp();
+			expText.text(CoopSession.uiHero().exp + "/" + CoopSession.uiHero().maxExp());
 		}
 
-		if (Dungeon.hero.lvl != lastLvl) {
+		if (CoopSession.uiHero().lvl != lastLvl) {
 
 			if (lastLvl != -1) {
 				showStarParticles();
+				//multiplayer fork (coop35 run 3): the guest's own level-up
+				//(player 2's sheet): blink the avatar when a talent point
+				//is waiting, as Hero.earnExp does for the hero locally
+				Hero uh = CoopSession.uiHero();
+				if (uh != Dungeon.hero && uh.lvl > lastLvl) {
+					for (int t = 1; t <= Talent.MAX_TALENT_TIERS; t++) {
+						if (uh.talentPointsAvailable(t) > 0) {
+							talentBlink = 10f;
+							break;
+						}
+					}
+				}
 			}
 
-			lastLvl = Dungeon.hero.lvl;
+			lastLvl = CoopSession.uiHero().lvl;
 
 			if (large){
 				level.text( "lv. " + lastLvl );

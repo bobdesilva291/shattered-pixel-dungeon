@@ -61,10 +61,13 @@ public abstract class Plant implements Bundlable {
 
 		Char ch = Actor.findChar(pos);
 
-		if (ch instanceof Hero){
-			((Hero) ch).interrupt();
-			if(((Hero) ch).hasTalent(Talent.BARKSKIN)){
-				Barkskin.conditionallyAppend(ch, (((Hero) ch).lvl* ((Hero) ch).pointsInTalent(Talent.BARKSKIN))/3, 1 );
+		//multiplayer fork (coop35 run 3): player 2's body is a player too
+		//(his sheet carries his level and talents); identical for the hero
+		Hero stepper = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch);
+		if (stepper != null){
+			stepper.interrupt();
+			if(stepper.hasTalent(Talent.BARKSKIN)){
+				Barkskin.conditionallyAppend(ch, (stepper.lvl* stepper.pointsInTalent(Talent.BARKSKIN))/3, 1 );
 			}
 		}
 
@@ -160,7 +163,9 @@ public abstract class Plant implements Bundlable {
 			} else {
 				Catalog.countUse(getClass());
 				Dungeon.level.plant( this, cell );
-				if (Dungeon.hero.subClass == HeroSubClass.WARDEN) {
+				//multiplayer fork (coop35 run 3): the thrower's subclass (this
+				//runs in the throw's landing; curUser is the hero offline)
+				if ((curUser != null ? curUser : Dungeon.hero).subClass == HeroSubClass.WARDEN) {
 					for (int i : PathFinder.NEIGHBOURS8) {
 						int c = Dungeon.level.map[cell + i];
 						if ( c == Terrain.EMPTY || c == Terrain.EMPTY_DECO

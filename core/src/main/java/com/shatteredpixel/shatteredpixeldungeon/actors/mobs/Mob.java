@@ -931,8 +931,13 @@ public abstract class Mob extends Char {
 	}
 
 	public boolean surprisedBy( Char enemy, boolean attacking ){
-		return enemy == Dungeon.hero
-				&& (enemy.invisible > 0 || !enemySeen || (fieldOfView != null && fieldOfView.length == Dungeon.level.length() && !fieldOfView[enemy.pos]))
+		//multiplayer fork (coop35, W5): player 2 sneak-attacks like the hero
+		//coop35 run 4: player 2's sheet (the dagger family asks with it) is
+		//judged by his body on the map; the surprise-capability check stays
+		//on the sheet (his weapon). Offline: who == enemy
+		Char who = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(enemy);
+		return (who == Dungeon.hero || who instanceof com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly)
+				&& (who.invisible > 0 || !enemySeen || (fieldOfView != null && fieldOfView.length == Dungeon.level.length() && !fieldOfView[who.pos]))
 				&& (!attacking || enemy.canSurpriseAttack());
 	}
 
@@ -985,6 +990,10 @@ public abstract class Mob extends Char {
 	}
 	
 	
+	//multiplayer fork (coop35, W5): the cause handed to die(), read by
+	//destroy()'s XP award (who killed this mob); not saved
+	protected Object coopDeathCause = null;
+
 	@Override
 	public void destroy() {
 		
@@ -1008,20 +1017,37 @@ public abstract class Mob extends Char {
 
 				AscensionChallenge.processEnemyKill(this);
 				
-				int exp = Dungeon.hero.lvl <= maxLvl ? EXP : 0;
+				//multiplayer fork (coop35, W5): the kill's XP goes to the
+				//killer. Player 2's kills (his attack, his item, anything
+				//resolving inside his action) credit his own sheet, with
+				//his own level against maxLvl. Offline / player 1: the
+				//hero, exactly as vanilla (realHero() is Dungeon.hero
+				//whenever no player 2 action is running)
+				com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly creditAlly =
+						com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.allyGetsKillCredit(coopDeathCause)
+						? com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly.findAlly() : null;
+				Hero earner = creditAlly != null ? creditAlly.sheet()
+						: com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.realHero();
+
+				int exp = earner.lvl <= maxLvl ? EXP : 0;
 
 				//during ascent, under-levelled enemies grant 10 xp each until level 30
 				// after this enemy kills which reduce the amulet curse still grant 10 effective xp
 				// for the purposes of on-exp effects, see AscensionChallenge.processEnemyKill
-				if (Dungeon.hero.buff(AscensionChallenge.class) != null &&
-						exp == 0 && maxLvl > 0 && EXP > 0 && Dungeon.hero.lvl < Hero.MAX_LEVEL){
+				if (earner.buff(AscensionChallenge.class) != null &&
+						exp == 0 && maxLvl > 0 && EXP > 0 && earner.lvl < Hero.MAX_LEVEL){
 					exp = Math.round(10 * spawningWeight());
 				}
 
 				if (exp > 0) {
-					Dungeon.hero.sprite.showStatusWithIcon(CharSprite.POSITIVE, Integer.toString(exp), FloatingText.EXPERIENCE);
+					CharSprite xpSprite = creditAlly != null ? creditAlly.sprite : earner.sprite;
+					if (xpSprite != null) xpSprite.showStatusWithIcon(CharSprite.POSITIVE, Integer.toString(exp), FloatingText.EXPERIENCE);
 				}
-				Dungeon.hero.earnExp(exp, getClass());
+				if (creditAlly != null) {
+					creditAlly.earnExp(exp, getClass());
+				} else {
+					earner.earnExp(exp, getClass());
+				}
 				//in the vault level we manually progress ring IDing. 5 enemies defeated to an ID
 				if (exp == 0 && Dungeon.level instanceof VaultLevel){
 					Item ring = Dungeon.hero.belongings.ring();
@@ -1043,6 +1069,7 @@ public abstract class Mob extends Char {
 	
 	@Override
 	public void die( Object cause ) {
+		coopDeathCause = cause;
 
 		if (cause == Chasm.class){
 			//50% chance to round up, 50% to round down

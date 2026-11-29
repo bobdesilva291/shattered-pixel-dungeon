@@ -108,7 +108,7 @@ public class Smite extends TargetedClericSpell {
 				}
 				tracker.detach();
 
-				Invisibility.dispel();
+				Invisibility.dispel(hero); //coop35 run 4: the user
 
 				hero.spendAndNext(hero.attackDelay());
 				onSpellCast(tome, hero);

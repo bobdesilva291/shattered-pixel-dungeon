@@ -402,9 +402,16 @@ public class Item implements Bundlable {
 		if (Dungeon.hero != null && Dungeon.hero.buff( Degrade.class ) != null
 			&& (isEquipped( Dungeon.hero ) || Dungeon.hero.belongings.contains( this ))) {
 			return Degrade.reduceLevel(level());
-		} else {
-			return level();
 		}
+		//multiplayer fork (coop35 run 3): player 2 is a player too: his own
+		//items under his own Degrade (the buff sits on his body, read through
+		//his sheet). Null offline, so this is vanilla there
+		Hero p2 = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.partnerSheet();
+		if (p2 != null && p2 != Dungeon.hero && p2.buff( Degrade.class ) != null
+			&& (isEquipped( p2 ) || p2.belongings.contains( this ))) {
+			return Degrade.reduceLevel(level());
+		}
+		return level();
 	}
 
 	public Item level( int value ){
@@ -721,6 +728,11 @@ public class Item implements Bundlable {
 	}
 	
 	protected static Hero curUser = null;
+
+	//multiplayer fork (coop35 run 3): read access for co-op (CoopSession.holderOf)
+	public static Hero currentUser() {
+		return curUser;
+	}
 	protected static Item curItem = null;
 	public void setCurrent( Hero hero ){
 		curUser = hero;

@@ -900,6 +900,18 @@ public class Dungeon {
 	}
 	
 	public static void fail( Object cause ) {
+		//multiplayer fork (coop35): an item path that kills its user calls
+		//this for "the hero"; inside player 2's action that is player 2,
+		//whose death is PlayerAlly.die's business (downed / ankh / death),
+		//never the run's end
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.allySwapActive()) return;
+		//coop35 run 2: the same for an item path's DEFERRED death check
+		//(a zap's landing callback runs after the swap: "if (!curUser.
+		//isAlive()) Dungeon.fail(...)" with curUser = player 2's sheet).
+		//Vanilla calls fail only once the hero is dead, so in a session a
+		//fail while player 1 still lives is about player 2: never the run
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.active
+				&& hero != null && hero.isAlive() && !hero.coopDowned()) return;
 		//multiplayer fork (coop34, W5): a hero who went DOWN (online co-op,
 		//revive possible) has not failed the run: no rankings entry. If no
 		//revive is possible any more, CoopSession.onAllyDied clears the

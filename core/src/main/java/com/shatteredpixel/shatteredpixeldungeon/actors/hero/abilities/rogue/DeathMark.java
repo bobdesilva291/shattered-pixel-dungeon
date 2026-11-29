@@ -80,7 +80,7 @@ public class DeathMark extends ArmorAbility {
 
 		Char ch = Actor.findChar(target);
 
-		if (ch == null || !Dungeon.level.heroFOV[target]){
+		if (ch == null || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target)){ //coop35 run 4: the user's own FOV
 			GLog.w(Messages.get(this, "no_target"));
 			return;
 		} else if (ch.alignment != Char.Alignment.ENEMY){

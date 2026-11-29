@@ -86,10 +86,12 @@ public class Crossbow extends MeleeWeapon {
 		int dmg = super.proc(attacker, defender, damage);
 
 		//stronger elastic effect
-		if (attacker == Dungeon.hero
-				&& Dungeon.hero.buff(ChargedShot.class) != null
+		//coop35 run 4: the shooter's own charged shot (player 2's sheet
+		//attacks as a Hero). Offline: identical
+		if (attacker instanceof Hero
+				&& attacker.buff(ChargedShot.class) != null
 				//not proccing from a dart
-				&& Dungeon.hero.belongings.attackingWeapon() == this){
+				&& ((Hero) attacker).belongings.attackingWeapon() == this){
 			//trace a ballistica to our target (which will also extend past them
 			Ballistica trajectory = new Ballistica(attacker.pos, defender.pos, Ballistica.STOP_TARGET);
 			//trim it to just be the part that goes past them

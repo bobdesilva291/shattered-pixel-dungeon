@@ -95,7 +95,7 @@ public class Flail extends MeleeWeapon {
 
 	@Override
 	protected int baseChargeUse(Hero hero, Char target){
-		if (Dungeon.hero.buff(SpinAbilityTracker.class) != null){
+		if (hero.buff(SpinAbilityTracker.class) != null){ //coop35 run 4: the user
 			return 0;
 		} else {
 			return 1;

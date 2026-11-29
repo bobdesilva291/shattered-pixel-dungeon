@@ -204,7 +204,7 @@ public class BeaconOfReturning extends Spell {
 			}
 
 			Level.beforeTransition();
-			Invisibility.dispel();
+			Invisibility.dispel(curUser);
 			InterlevelScene.mode = InterlevelScene.Mode.RETURN;
 			InterlevelScene.returnDepth = tracker.returnDepth;
 			InterlevelScene.returnBranch = tracker.returnBranch;

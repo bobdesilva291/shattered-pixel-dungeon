@@ -42,8 +42,17 @@ public class Paralysis extends FlavourBuff {
 	
 	@Override
 	public boolean attachTo( Char target ) {
+		//coop35 run 4 (owner-approved TIME-BENDING block): no Paralysis on a
+		//player in a session (darts, gas, traps, spells, knockback
+		//collisions alike), with the standard notice. Offline: unchanged
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.blockTimeBendingOnPlayer( target, "Paralysis" )) {
+			return false;
+		}
 		if (super.attachTo( target )) {
-			target.paralysed++;
+			//coop35 run 4: the counter of the character now HOLDING the buff
+			//(player 2's body when applied through his sheet; the same
+			//character otherwise), which is the one detach() decrements
+			this.target.paralysed++;
 			return true;
 		} else {
 			return false;

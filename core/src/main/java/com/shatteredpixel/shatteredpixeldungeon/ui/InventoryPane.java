@@ -292,7 +292,7 @@ public class InventoryPane extends Component {
 			KeyEvent.addKeyListener(keyBlocker);
 		}
 
-		Belongings stuff = Dungeon.hero.belongings;
+		Belongings stuff = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings;
 
 		if (lastBag == null || !stuff.getBags().contains(lastBag)){
 			lastBag = stuff.backpack;
@@ -356,7 +356,7 @@ public class InventoryPane extends Component {
 			}
 		}
 
-		boolean lostInvent = Dungeon.hero.belongings.lostInventory();
+		boolean lostInvent = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.lostInventory();
 		for (InventorySlot b : equipped){
 			b.enable(lastEnabled
 					&& !(b.item() instanceof WndBag.Placeholder)
@@ -384,12 +384,12 @@ public class InventoryPane extends Component {
 	public void setSelector(WndBag.ItemSelector selector){
 		this.selector = selector;
 		if (selector.preferredBag() == Belongings.Backpack.class){
-			lastBag = Dungeon.hero.belongings.backpack;
+			lastBag = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.backpack;
 		} else if (selector.preferredBag() != null) {
-			Bag preferred = Dungeon.hero.belongings.getItem(selector.preferredBag());
+			Bag preferred = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.getItem(selector.preferredBag());
 			if (preferred != null)  lastBag = preferred;
 			//if a specific preferred bag isn't present, then the relevant items will be in backpack
-			else                    lastBag = Dungeon.hero.belongings.backpack;
+			else                    lastBag = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.backpack;
 		}
 		updateInventory();
 	}
@@ -450,7 +450,7 @@ public class InventoryPane extends Component {
 		if (lastEnabled != (Dungeon.hero.ready || !Dungeon.hero.isAlive())) {
 			lastEnabled = (Dungeon.hero.ready || !Dungeon.hero.isAlive());
 
-			boolean lostInvent = Dungeon.hero.belongings.lostInventory();
+			boolean lostInvent = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.lostInventory();
 			for (InventorySlot b : equipped){
 				b.enable(lastEnabled
 						&& !(b.item() instanceof WndBag.Placeholder)
@@ -497,7 +497,7 @@ public class InventoryPane extends Component {
 
 		@Override
 		protected void onClick() {
-			if (lastBag != item && !lastBag.contains(item) && !item.isEquipped(Dungeon.hero)){
+			if (lastBag != item && !lastBag.contains(item) && !item.isEquipped(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero())){
 				updateInventory();
 				return;
 			}
@@ -547,7 +547,7 @@ public class InventoryPane extends Component {
 
 		@Override
 		protected void onMiddleClick() {
-			if (lastBag != item && !lastBag.contains(item) && !item.isEquipped(Dungeon.hero)){
+			if (lastBag != item && !lastBag.contains(item) && !item.isEquipped(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero())){
 				updateInventory();
 				return;
 			}
@@ -564,7 +564,8 @@ public class InventoryPane extends Component {
 			}
 
 			if (selector == null && item.defaultAction() != null){
-				if (CoopSession.blockItemUse()) return;
+				//coop35: routed in sessions (metered by the queue)
+				if (CoopSession.routeItemAction(item, item.defaultAction())) return;
 				GameScene.centerNextWndOnInvPane();
 				item.execute(Dungeon.hero);
 				if (item != null && item.usesTargeting) {
@@ -578,7 +579,7 @@ public class InventoryPane extends Component {
 
 		@Override
 		protected void onRightClick() {
-			if (lastBag != item && !lastBag.contains(item) && !item.isEquipped(Dungeon.hero)){
+			if (lastBag != item && !lastBag.contains(item) && !item.isEquipped(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero())){
 				updateInventory();
 				return;
 			}

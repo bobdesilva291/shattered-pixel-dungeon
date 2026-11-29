@@ -55,7 +55,7 @@ public class Tomahawk extends MissileWeapon {
 	}
 
 	public float minBleed(){
-		return minBleed(buffedLvl() + RingOfSharpshooting.levelDamageBonus(Dungeon.hero));
+		return minBleed(buffedLvl() + RingOfSharpshooting.levelDamageBonus(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.holderOf(this)));
 	}
 
 	public float minBleed(int lvl){
@@ -63,7 +63,7 @@ public class Tomahawk extends MissileWeapon {
 	}
 
 	public float maxBleed(){
-		return maxBleed(buffedLvl() + RingOfSharpshooting.levelDamageBonus(Dungeon.hero));
+		return maxBleed(buffedLvl() + RingOfSharpshooting.levelDamageBonus(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.holderOf(this)));
 	}
 
 	public float maxBleed(int lvl){

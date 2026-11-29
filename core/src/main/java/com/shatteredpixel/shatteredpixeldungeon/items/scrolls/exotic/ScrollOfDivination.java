@@ -122,11 +122,19 @@ public class ScrollOfDivination extends ExoticScroll {
 		identify();
 	}
 	
-	private class WndDivination extends Window {
+	private class WndDivination extends Window implements com.shatteredpixel.shatteredpixeldungeon.coop.CoopRelayWindow.Info {
 		
 		private static final int WIDTH = 120;
+
+		//multiplayer fork (coop35 run 4): the window's text, so player 2's
+		//copy can be shown on the guest (info only, nothing to answer)
+		private final StringBuilder coopText = new StringBuilder();
 		
 		WndDivination(ArrayList<Item> IDed ){
+			coopText.append(Messages.get(this, "desc"));
+			for (Item i : IDed){
+				coopText.append("\n- ").append(Messages.titleCase(i.name()));
+			}
 			IconTitle cur = new IconTitle(new ItemSprite(ScrollOfDivination.this),
 					Messages.titleCase(Messages.get(ScrollOfDivination.class, "name")));
 			cur.setRect(0, 0, WIDTH, 0);
@@ -149,6 +157,16 @@ public class ScrollOfDivination extends ExoticScroll {
 			}
 			
 			resize(WIDTH, (int)pos);
+		}
+
+		@Override
+		public String coopTitle() {
+			return Messages.titleCase(Messages.get(ScrollOfDivination.class, "name"));
+		}
+
+		@Override
+		public String coopMessage() {
+			return coopText.toString();
 		}
 		
 	}

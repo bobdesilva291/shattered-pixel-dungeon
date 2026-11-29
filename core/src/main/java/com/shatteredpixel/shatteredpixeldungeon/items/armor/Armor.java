@@ -253,7 +253,8 @@ public class Armor extends EquipableItem {
 				GLog.n( Messages.get(Armor.class, "equip_cursed") );
 			}
 			
-			((HeroSprite)hero.sprite).updateArmor();
+			//multiplayer fork (coop35): player 2's sprite is not a HeroSprite
+			com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.updateArmorSprite(hero.sprite);
 			activate(hero);
 			Talent.onItemEquipped(hero, this);
 			hero.spend( timeToEquip( hero ) );
@@ -353,7 +354,8 @@ public class Armor extends EquipableItem {
 		if (super.doUnequip( hero, collect, single )) {
 
 			hero.belongings.armor = null;
-			((HeroSprite)hero.sprite).updateArmor();
+			//multiplayer fork (coop35): player 2's sprite is not a HeroSprite
+			com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.updateArmorSprite(hero.sprite);
 
 			BrokenSeal.WarriorShield sealBuff = hero.buff(BrokenSeal.WarriorShield.class);
 			if (sealBuff != null) sealBuff.setArmor(null);

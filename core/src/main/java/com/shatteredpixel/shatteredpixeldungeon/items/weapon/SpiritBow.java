@@ -56,6 +56,13 @@ import com.watabou.utils.Reflection;
 import java.util.ArrayList;
 
 public class SpiritBow extends Weapon {
+
+	//multiplayer fork (coop35): whose level/ring scale the arrows: the
+	//shooter (curUser, player 2's sheet for his shots). In vanilla
+	//curUser is always the hero; null falls back to the hero
+	private static com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero bowUser(){
+		return curUser != null ? curUser : Dungeon.hero;
+	}
 	
 	public static final String AC_SHOOT		= "SHOOT";
 	
@@ -187,17 +194,17 @@ public class SpiritBow extends Weapon {
 	
 	@Override
 	public int min(int lvl) {
-		int dmg = 1 + Dungeon.hero.lvl/5
-				+ RingOfSharpshooting.levelDamageBonus(Dungeon.hero)
-				+ (curseInfusionBonus ? 1 + Dungeon.hero.lvl/30 : 0);
+		int dmg = 1 + bowUser().lvl/5
+				+ RingOfSharpshooting.levelDamageBonus(bowUser())
+				+ (curseInfusionBonus ? 1 + bowUser().lvl/30 : 0);
 		return Math.max(0, dmg);
 	}
 	
 	@Override
 	public int max(int lvl) {
-		int dmg = 6 + (int)(Dungeon.hero.lvl/2.5f)
-				+ 2*RingOfSharpshooting.levelDamageBonus(Dungeon.hero)
-				+ (curseInfusionBonus ? 2 + Dungeon.hero.lvl/15 : 0);
+		int dmg = 6 + (int)(bowUser().lvl/2.5f)
+				+ 2*RingOfSharpshooting.levelDamageBonus(bowUser())
+				+ (curseInfusionBonus ? 2 + bowUser().lvl/15 : 0);
 		return Math.max(0, dmg);
 	}
 
@@ -270,7 +277,7 @@ public class SpiritBow extends Weapon {
 
 	@Override
 	public int level() {
-		int level = Dungeon.hero == null ? 0 : Dungeon.hero.lvl/5;
+		int level = bowUser() == null ? 0 : bowUser().lvl/5;
 		if (curseInfusionBonus) level += 1 + level/6;
 		return level;
 	}
@@ -317,7 +324,7 @@ public class SpiritBow extends Weapon {
 
 		@Override
 		public Emitter emitter() {
-			if (Dungeon.hero.buff(NaturesPower.naturesPowerTracker.class) != null && !sniperSpecial){
+			if (bowUser().buff(NaturesPower.naturesPowerTracker.class) != null && !sniperSpecial){
 				Emitter e = new Emitter();
 				e.pos(5, 5);
 				e.fillTarget = false;

@@ -25,7 +25,9 @@ import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.ShatteredPixelDungeon;
 import com.shatteredpixel.shatteredpixeldungeon.Statistics;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.effects.Speck;
 import com.shatteredpixel.shatteredpixeldungeon.items.scrolls.exotic.ScrollOfMetamorphosis;
 import com.shatteredpixel.shatteredpixeldungeon.messages.Messages;
@@ -112,11 +114,14 @@ public class TalentButton extends Button {
 		super.onClick();
 
 		Window toAdd;
+		//multiplayer fork (coop35 run 3): whose talents (uiHero: player 2's
+		//synced sheet on the co-op guest, the hero everywhere else)
+		Hero uh = CoopSession.uiHero();
 		if (mode == Mode.UPGRADE
-				&& Dungeon.hero != null
-				&& Dungeon.hero.isAlive()
-				&& Dungeon.hero.talentPointsAvailable(tier) > 0
-				&& Dungeon.hero.pointsInTalent(talent) < talent.maxPoints()){
+				&& uh != null
+				&& (uh.isAlive() || uh != Dungeon.hero)
+				&& uh.talentPointsAvailable(tier) > 0
+				&& uh.pointsInTalent(talent) < talent.maxPoints()){
 			toAdd = new WndInfoTalent(talent, pointsInTalent, new WndInfoTalent.TalentButtonCallback() {
 
 				@Override
@@ -166,48 +171,7 @@ public class TalentButton extends Button {
 
 				@Override
 				public void call() {
-					Talent replacing = ScrollOfMetamorphosis.WndMetamorphReplace.INSTANCE.replacing;
-
-					for (LinkedHashMap<Talent, Integer> tier : Dungeon.hero.talents){
-						if (tier.containsKey(replacing)){
-							LinkedHashMap<Talent, Integer> newTier = new LinkedHashMap<>();
-							for (Talent t : tier.keySet()){
-								if (t == replacing){
-									newTier.put(talent, tier.get(replacing));
-
-									if (!Dungeon.hero.metamorphedTalents.containsValue(replacing)){
-										Dungeon.hero.metamorphedTalents.put(replacing, talent);
-
-									//if what we're replacing is already a value, we need to simplify the data structure
-									} else {
-										//a->b->a, we can just remove the entry entirely
-										if (Dungeon.hero.metamorphedTalents.get(talent) == replacing){
-											Dungeon.hero.metamorphedTalents.remove(talent);
-
-										//a->b->c, we need to simplify to a->c
-										} else {
-											for (Talent t2 : Dungeon.hero.metamorphedTalents.keySet()){
-												if (Dungeon.hero.metamorphedTalents.get(t2) == replacing){
-													Dungeon.hero.metamorphedTalents.put(t2, talent);
-												}
-											}
-										}
-									}
-
-								} else {
-									newTier.put(t, tier.get(t));
-								}
-							}
-							Dungeon.hero.talents.set(ScrollOfMetamorphosis.WndMetamorphReplace.INSTANCE.tier-1, newTier);
-							break;
-						}
-					}
-
-					ScrollOfMetamorphosis.onMetamorph(replacing, talent);
-
-					if (ScrollOfMetamorphosis.WndMetamorphReplace.INSTANCE != null){
-						ScrollOfMetamorphosis.WndMetamorphReplace.INSTANCE.hide();
-					}
+					applyMetamorphReplace(talent);
 
 				}
 			});
@@ -219,6 +183,55 @@ public class TalentButton extends Button {
 			GameScene.show(toAdd);
 		} else {
 			ShatteredPixelDungeon.scene().addToFront(toAdd);
+		}
+	}
+
+	//multiplayer fork (coop35 run 4): the METAMORPH_REPLACE confirm, moved
+	//out of the button's callback unchanged so player 2's relayed
+	//metamorphosis (ScrollOfMetamorphosis.WndMetamorphReplace.coopSelect)
+	//runs exactly the same code. Reads Dungeon.hero (his sheet in the swap)
+	public static void applyMetamorphReplace( Talent talent ){
+		Talent replacing = ScrollOfMetamorphosis.WndMetamorphReplace.INSTANCE.replacing;
+
+		for (LinkedHashMap<Talent, Integer> tier : Dungeon.hero.talents){
+			if (tier.containsKey(replacing)){
+				LinkedHashMap<Talent, Integer> newTier = new LinkedHashMap<>();
+				for (Talent t : tier.keySet()){
+					if (t == replacing){
+						newTier.put(talent, tier.get(replacing));
+
+						if (!Dungeon.hero.metamorphedTalents.containsValue(replacing)){
+							Dungeon.hero.metamorphedTalents.put(replacing, talent);
+
+						//if what we're replacing is already a value, we need to simplify the data structure
+						} else {
+							//a->b->a, we can just remove the entry entirely
+							if (Dungeon.hero.metamorphedTalents.get(talent) == replacing){
+								Dungeon.hero.metamorphedTalents.remove(talent);
+
+							//a->b->c, we need to simplify to a->c
+							} else {
+								for (Talent t2 : Dungeon.hero.metamorphedTalents.keySet()){
+									if (Dungeon.hero.metamorphedTalents.get(t2) == replacing){
+										Dungeon.hero.metamorphedTalents.put(t2, talent);
+									}
+								}
+							}
+						}
+
+					} else {
+						newTier.put(t, tier.get(t));
+					}
+				}
+				Dungeon.hero.talents.set(ScrollOfMetamorphosis.WndMetamorphReplace.INSTANCE.tier-1, newTier);
+				break;
+			}
+		}
+
+		ScrollOfMetamorphosis.onMetamorph(replacing, talent);
+
+		if (ScrollOfMetamorphosis.WndMetamorphReplace.INSTANCE != null){
+			ScrollOfMetamorphosis.WndMetamorphReplace.INSTANCE.hide();
 		}
 	}
 
@@ -247,8 +260,15 @@ public class TalentButton extends Button {
 	}
 
 	public void upgradeTalent(){
-		if (Dungeon.hero.talentPointsAvailable(tier) > 0 && parent != null) {
-			Dungeon.hero.upgradeTalent(talent);
+		Hero uh = CoopSession.uiHero();
+		if (uh.talentPointsAvailable(tier) > 0 && parent != null) {
+			if (uh != Dungeon.hero) {
+				//multiplayer fork (coop35 run 3): player 2 on the guest:
+				//an intent the host executes on his real sheet
+				if (!CoopSession.guestUpgradeTalent(talent)) return;
+			} else {
+				uh.upgradeTalent(talent);
+			}
 			float oldWidth = fill.width();
 			pointsInTalent++;
 			layout();

@@ -194,10 +194,16 @@ public abstract class Scroll extends Item {
 	public abstract void doRead();
 
 	public void readAnimation() {
-		Invisibility.dispel();
+		Invisibility.dispel(curUser);
 		curUser.spend( TIME_TO_READ );
 		curUser.busy();
-		((HeroSprite)curUser.sprite).read();
+		//multiplayer fork (coop35): player 2 (a PlayerAllySprite) reads
+		//with the operate animation; its completion ends his action
+		if (curUser.sprite instanceof HeroSprite) {
+			((HeroSprite)curUser.sprite).read();
+		} else if (curUser.sprite != null) {
+			curUser.sprite.operate(curUser.pos);
+		}
 
 		if (!anonymous) {
 			Catalog.countUse(getClass());

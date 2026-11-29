@@ -35,8 +35,10 @@ public class Roots extends FlavourBuff {
 	
 	@Override
 	public boolean attachTo( Char target ) {
-		if (!target.flying && super.attachTo( target )) {
-			target.rooted = true;
+		//multiplayer fork (coop35 run 3): the body on the map (player 2's sheet
+		//passes itself here; the field must change on his body). Identity otherwise
+		if (!com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).flying && super.attachTo( target )) {
+			com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).rooted = true;
 			return true;
 		} else {
 			return false;

@@ -54,13 +54,15 @@ public class Frost extends FlavourBuff {
 
 		if (super.attachTo( target )) {
 			
-			target.paralysed++;
+			//coop35 run 4: the holder's counter (player 2's body for his sheet)
+			this.target.paralysed++;
 			Buff.detach( target, Chill.class );
 
 			//potions don't shatter in the vault level, as hero cannot access bandolier there
-			if (target instanceof Hero && !(Dungeon.level instanceof VaultLevel)) {
+			//coop35 run 4: player 2's own potions too (frozen through his body)
+			if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target) != null && !(Dungeon.level instanceof VaultLevel)) {
 
-				Hero hero = (Hero)target;
+				Hero hero = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target);
 				ArrayList<Item> freezable = new ArrayList<>();
 				//does not reach inside of containers
 				if (!hero.belongings.lostInventory()) {

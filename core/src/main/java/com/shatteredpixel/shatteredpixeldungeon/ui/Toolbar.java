@@ -129,7 +129,7 @@ public class Toolbar extends Component {
 						Item item = Dungeon.quickslot.getItem(i);
 
 						if (item != null && !Dungeon.quickslot.isPlaceholder(i) &&
-								(!Dungeon.hero.belongings.lostInventory() || item.keptThroughLostInventory())){
+								(!com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.lostInventory() || item.keptThroughLostInventory())){
 							slotNames[i] = Messages.titleCase(item.name());
 							slotIcons[i] = new ItemSprite(item);
 						} else {
@@ -155,7 +155,7 @@ public class Toolbar extends Component {
 							Item item = Dungeon.quickslot.getItem(idx);
 
 							if (item == null || Dungeon.quickslot.isPlaceholder(idx)
-									|| (Dungeon.hero.belongings.lostInventory() && !item.keptThroughLostInventory())
+									|| (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.lostInventory() && !item.keptThroughLostInventory())
 									|| alt){
 								//TODO would be nice to use a radial menu for this too
 								// Also a bunch of code could be moved out of here into subclasses of RadialMenu
@@ -179,7 +179,7 @@ public class Toolbar extends Component {
 								});
 							} else {
 
-								if (!CoopSession.blockItemUse()) {
+								if (!CoopSession.routeItemAction(item, item.defaultAction())) {
 									item.execute(Dungeon.hero);
 									if (item.usesTargeting) {
 										QuickSlotButton.useTargeting(idx);
@@ -371,7 +371,7 @@ public class Toolbar extends Component {
 						GameScene.toggleInvPane();
 					} else {
 						if (!GameScene.cancel()) {
-							GameScene.show(new WndBag(Dungeon.hero.belongings.backpack));
+							GameScene.show(new WndBag(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.backpack));
 						}
 					}
 				}
@@ -438,7 +438,7 @@ public class Toolbar extends Component {
 			@Override
 			protected void onClick() {
 				if (Dungeon.hero != null && Dungeon.hero.ready && !GameScene.cancel()) {
-					ArrayList<Bag> bags = Dungeon.hero.belongings.getBags();
+					ArrayList<Bag> bags = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.getBags();
 					String[] names = new String[bags.size()];
 					Image[] images = new Image[bags.size()];
 					for (int i = 0; i < bags.size(); i++){
@@ -463,11 +463,11 @@ public class Toolbar extends Component {
 
 							for(Item i : bag.items){
 								if (i instanceof Bag) items.remove(i);
-								if (Dungeon.hero.belongings.lostInventory() && !i.keptThroughLostInventory()) items.remove(i);
+								if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.lostInventory() && !i.keptThroughLostInventory()) items.remove(i);
 							}
 
 							if (idx == 0){
-								Belongings b = Dungeon.hero.belongings;
+								Belongings b = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings;
 								if (b.ring() != null) items.add(0, b.ring());
 								if (b.misc() != null) items.add(0, b.misc());
 								if (b.artifact() != null) items.add(0, b.artifact());
@@ -504,7 +504,7 @@ public class Toolbar extends Component {
 								public void onSelect(int idx, boolean alt) {
 									super.onSelect(idx, alt);
 									Item item = items.get(idx);
-									if (alt && item.defaultAction() != null && !CoopSession.blockItemUse()) {
+									if (alt && item.defaultAction() != null && !CoopSession.routeItemAction(item, item.defaultAction())) {
 										item.execute(Dungeon.hero);
 									} else {
 										InventoryPane.clearTargetingSlot();
@@ -532,11 +532,11 @@ public class Toolbar extends Component {
 					@Override
 					protected void onClick() {
 						if (Dungeon.hero != null && Dungeon.hero.ready && !GameScene.cancel()) {
-							ArrayList<Bag> bags = Dungeon.hero.belongings.getBags();
+							ArrayList<Bag> bags = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.getBags();
 							if (index <= bags.size()){
 								GameScene.show(new WndBag(bags.get(index-1)));
 							} else {
-								GameScene.show(new WndBag(Dungeon.hero.belongings.backpack));
+								GameScene.show(new WndBag(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.backpack));
 							}
 
 						}

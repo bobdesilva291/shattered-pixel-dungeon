@@ -39,7 +39,8 @@ public class Light extends FlavourBuff {
 	public boolean attachTo( Char target ) {
 		if (super.attachTo( target )) {
 			if (Dungeon.level != null) {
-				target.viewDistance = Math.max( Dungeon.level.viewDistance, DISTANCE );
+				//multiplayer fork (coop35 run 3): player 2's body, not his sheet
+				com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).viewDistance = Math.max( Dungeon.level.viewDistance, DISTANCE );
 				Dungeon.observe();
 			}
 			return true;

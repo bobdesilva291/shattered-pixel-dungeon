@@ -24,6 +24,7 @@ package com.shatteredpixel.shatteredpixeldungeon.items.scrolls.exotic;
 import com.shatteredpixel.shatteredpixeldungeon.Assets;
 import com.shatteredpixel.shatteredpixeldungeon.Dungeon;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroSubClass;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent;
 import com.shatteredpixel.shatteredpixeldungeon.effects.Speck;
 import com.shatteredpixel.shatteredpixeldungeon.effects.Transmuting;
@@ -97,6 +98,12 @@ public class ScrollOfMetamorphosis extends ExoticScroll {
 						break;
 					case 1:
 						//do nothing
+						//multiplayer fork (coop35 run 4): player 2's choose/replace
+						//window was relayed, never shown here: relay it again so
+						//"no" returns him to it, as it returns the hero
+						if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.allySwapActive()){
+							GameScene.show(chooseWindow);
+						}
 						break;
 				}
 			}
@@ -104,11 +111,17 @@ public class ScrollOfMetamorphosis extends ExoticScroll {
 		} );
 	}
 
-	public static class WndMetamorphChoose extends Window {
+	public static class WndMetamorphChoose extends Window implements com.shatteredpixel.shatteredpixeldungeon.coop.CoopRelayWindow {
 
 		public static WndMetamorphChoose INSTANCE;
 
 		TalentsPane pane;
+
+		//multiplayer fork (coop35 run 4): the talents the pane offers (same
+		//tiers as TalentsPane's non-INFO rule), so player 2's copy can be
+		//relayed to the guest as options
+		private final ArrayList<Talent> coopTalents = new ArrayList<>();
+		private final ArrayList<Integer> coopTiers = new ArrayList<>();
 
 		public WndMetamorphChoose(){
 			super();
@@ -137,6 +150,24 @@ public class ScrollOfMetamorphosis extends ExoticScroll {
 			for (LinkedHashMap<Talent, Integer> tier : talents){
 				for (Talent talent : tier.keySet()){
 					tier.put(talent, Dungeon.hero.pointsInTalent(talent));
+				}
+			}
+
+			//coop35 run 4: TalentsPane's tier rule for this mode, on the reader
+			int coopTiersAvail = 1;
+			while (coopTiersAvail < Talent.MAX_TALENT_TIERS
+					&& Dungeon.hero.lvl+1 >= Talent.tierLevelThresholds[coopTiersAvail+1]){
+				coopTiersAvail++;
+			}
+			if (coopTiersAvail > 2 && Dungeon.hero.subClass == HeroSubClass.NONE){
+				coopTiersAvail = 2;
+			} else if (coopTiersAvail > 3 && Dungeon.hero.armorAbility == null){
+				coopTiersAvail = 3;
+			}
+			for (int i = 0; i < Math.min(coopTiersAvail, talents.size()); i++){
+				for (Talent t : talents.get(i).keySet()){
+					coopTalents.add(t);
+					coopTiers.add(i+1);
 				}
 			}
 
@@ -169,9 +200,43 @@ public class ScrollOfMetamorphosis extends ExoticScroll {
 			super.offset(xOffset, yOffset);
 			pane.setPos(pane.left(), pane.top()); //triggers layout
 		}
+
+		//multiplayer fork (coop35 run 4): CoopRelayWindow. A choice is the
+		//talent info window's "metamorphose" confirm (TalentButton's
+		//METAMORPH_CHOOSE callback); back is this window's own back
+		@Override
+		public String coopTitle() {
+			return curItem == null ? null : Messages.titleCase(curItem.name());
+		}
+
+		@Override
+		public String coopMessage() {
+			return Messages.get(ScrollOfMetamorphosis.class, "choose_desc");
+		}
+
+		@Override
+		public String[] coopOptions() {
+			String[] o = new String[coopTalents.size()];
+			for (int k = 0; k < o.length; k++){
+				o[k] = "T" + coopTiers.get(k) + ": " + Messages.titleCase(coopTalents.get(k).title());
+			}
+			return o;
+		}
+
+		@Override
+		public boolean coopEnabled( int index ) { return true; }
+
+		@Override
+		public void coopSelect( int index ) {
+			if (index < 0 || index >= coopTalents.size()) return;
+			if (INSTANCE != null){
+				INSTANCE.hide();
+			}
+			GameScene.show(new WndMetamorphReplace(coopTalents.get(index), coopTiers.get(index)));
+		}
 	}
 
-	public static class WndMetamorphReplace extends Window {
+	public static class WndMetamorphReplace extends Window implements com.shatteredpixel.shatteredpixeldungeon.coop.CoopRelayWindow {
 
 		public static WndMetamorphReplace INSTANCE;
 
@@ -278,6 +343,42 @@ public class ScrollOfMetamorphosis extends ExoticScroll {
 			} else {
 				super.onBackPressed();
 			}
+		}
+
+		//multiplayer fork (coop35 run 4): CoopRelayWindow. A choice is the
+		//replacement talent's confirm (TalentButton.applyMetamorphReplace,
+		//the METAMORPH_REPLACE callback's own code)
+		private Talent[] coopChoices(){
+			return replaceOptions == null ? new Talent[0] : replaceOptions.keySet().toArray(new Talent[0]);
+		}
+
+		@Override
+		public String coopTitle() {
+			return curItem == null ? null : Messages.titleCase(curItem.name());
+		}
+
+		@Override
+		public String coopMessage() {
+			return Messages.get(ScrollOfMetamorphosis.class, "replace_desc")
+					+ (replacing == null ? "" : "\n\n" + Messages.titleCase(replacing.title()) + " ->");
+		}
+
+		@Override
+		public String[] coopOptions() {
+			Talent[] c = coopChoices();
+			String[] o = new String[c.length];
+			for (int k = 0; k < c.length; k++) o[k] = Messages.titleCase(c[k].title());
+			return o;
+		}
+
+		@Override
+		public boolean coopEnabled( int index ) { return true; }
+
+		@Override
+		public void coopSelect( int index ) {
+			Talent[] c = coopChoices();
+			if (index < 0 || index >= c.length || INSTANCE != this) return;
+			TalentButton.applyMetamorphReplace(c[index]);
 		}
 	}
 }

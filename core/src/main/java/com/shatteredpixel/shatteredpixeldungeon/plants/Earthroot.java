@@ -46,8 +46,9 @@ public class Earthroot extends Plant {
 	public void activate( Char ch ) {
 
 		if (ch != null){
-			if (ch instanceof Hero && ((Hero) ch).subClass == HeroSubClass.WARDEN) {
-				Barkskin.conditionallyAppend(Dungeon.hero, Dungeon.hero.lvl + 5, 5);
+			if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch) != null && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch).subClass == HeroSubClass.WARDEN /*coop35 run 3: player 2's body too*/) {
+				//coop35 run 3: the warden who stepped here (identical for the hero)
+				Barkskin.conditionallyAppend(ch, com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch).lvl + 5, 5);
 			} else {
 				Buff.affect(ch, Armor.class).level(ch.HT);
 			}

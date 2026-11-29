@@ -76,7 +76,7 @@ public class ReclaimTrap extends TargetedSpell {
 			}
 
 			//spell is not consumed, so doesn't count as a full use
-			Invisibility.dispel();
+			Invisibility.dispel(curUser);
 			curUser.spendAndNext( timeToCast() );
 
 		} else {

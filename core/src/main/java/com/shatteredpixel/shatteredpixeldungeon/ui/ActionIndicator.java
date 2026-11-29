@@ -160,6 +160,12 @@ public class ActionIndicator extends Tag {
 			//are item use stay blocked (CoopSession.blockAbilityUse).
 			if (CoopSession.active) {
 				final Action a = action;
+				//coop35 run 3: on the guest the button is player 2's own
+				//ability (a display proxy): its click sends his intent
+				if (a instanceof CoopSession.GuestAllyAction) {
+					a.doAction();
+					return;
+				}
 				if (a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Berserk
 						|| a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Momentum
 						|| a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation
@@ -189,6 +195,28 @@ public class ActionIndicator extends Tag {
 	}
 
 	public static void setAction(Action action){
+		//multiplayer fork (coop35, W6): this indicator is the LOCAL
+		//hero's. Player 2's own hero-target buffs (his Berserk, Momentum,
+		//Preparation, Champion charger: targeted at his sheet) would
+		//otherwise put his ability on player 1's button on the host, and
+		//a click would run it as player 1's ability
+		if (action instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff
+				&& ((com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff) action).target != null
+				&& ((com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff) action).target
+					!= CoopSession.realHero()
+				&& (((com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff) action).target instanceof com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero
+					|| ((com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff) action).target instanceof com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly)){
+			//coop35 run 3: recorded as player 2's own action instead; the
+			//host's deltas carry it to his button on the guest
+			CoopSession.noteAllyAction(action);
+			return;
+		}
+		//coop35 run 3: on the guest this button is player 2's. The
+		//puppets' restored buffs (player 1's Berserk, ...) must never
+		//put player 1's ability on it; only the host-sent proxy shows
+		if (CoopSession.puppetMode && !(action instanceof CoopSession.GuestAllyAction)){
+			return;
+		}
 		synchronized (ActionIndicator.class) {
 			ActionIndicator.action = action;
 			refresh();
@@ -200,6 +228,13 @@ public class ActionIndicator extends Tag {
 	}
 
 	public static void clearAction(Action action){
+		//multiplayer fork (coop35 run 3): player 2's recorded action
+		CoopSession.clearAllyAction(action);
+		//on the guest only the host's deltas clear player 2's proxy
+		if (CoopSession.puppetMode && ActionIndicator.action instanceof CoopSession.GuestAllyAction
+				&& !(action instanceof CoopSession.GuestAllyAction)){
+			return;
+		}
 		synchronized (ActionIndicator.class) {
 			if (action == null || ActionIndicator.action == action) {
 				ActionIndicator.action = null;

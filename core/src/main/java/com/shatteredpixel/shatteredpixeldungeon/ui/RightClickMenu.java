@@ -58,7 +58,7 @@ public class RightClickMenu extends Component {
 	private Point childOffset;
 
 	public RightClickMenu(Item item){
-		ArrayList<String> actions = item.actions(Dungeon.hero);
+		ArrayList<String> actions = item.actions(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero());
 		if (actions.remove(item.defaultAction())) {
 			actions.add(0, item.defaultAction());
 		}
@@ -102,7 +102,7 @@ public class RightClickMenu extends Component {
 		blocker.target = bg;
 		add(blocker);
 
-		if (item != null && Dungeon.hero.belongings.contains(item)){
+		if (item != null && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.contains(item)){
 			topRightButton = new ItemJournalButton(item, null){
 				@Override
 				protected void onClick() {
@@ -126,7 +126,7 @@ public class RightClickMenu extends Component {
 					if (childOffset != null){
 						GameScene.nextWndOffset(childOffset);
 					}
-					if (item != null && !CoopSession.blockItemUse()){
+					if (item != null && !CoopSession.routeItemAction(item, options[finalI])){
 						item.execute(Dungeon.hero, options[finalI]);
 
 						if (options[finalI].equals(item.defaultAction()) && item.usesTargeting){
@@ -142,7 +142,7 @@ public class RightClickMenu extends Component {
 				if (options[i].equals(item.defaultAction())) {
 					buttons[i].textColor(Window.TITLE_COLOR);
 				}
-				buttons[i].text(item.actionName(options[i], Dungeon.hero));
+				buttons[i].text(item.actionName(options[i], com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero()));
 			}
 			add(buttons[i]);
 		}

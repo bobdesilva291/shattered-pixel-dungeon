@@ -126,7 +126,7 @@ public class Pickaxe extends MeleeWeapon {
 					}
 					Sample.INSTANCE.play(Assets.Sounds.HIT_STRONG);
 				}
-				Invisibility.dispel();
+				Invisibility.dispel(curUser);
 				hero.spendAndNext(hero.attackDelay());
 				afterAbilityUsed(hero);
 			}

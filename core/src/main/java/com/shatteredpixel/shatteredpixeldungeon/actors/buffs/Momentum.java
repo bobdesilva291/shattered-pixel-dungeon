@@ -60,13 +60,16 @@ public class Momentum extends Buff implements ActionIndicator.Action {
 		ActionIndicator.clearAction(this);
 	}
 
+	//multiplayer fork (coop35 run 3): this buff stays on player 2's SHEET
+	//(a Hero target), but his invisibility and clock are his body's, and
+	//his talents are his sheet's. bodyOf/heroOf are identity for the hero
 	@Override
 	public boolean act() {
 		if (freerunCooldown > 0){
 			freerunCooldown--;
 		}
 
-		if (freerunCooldown == 0 && !freerunning() && target.invisible > 0 && Dungeon.hero.pointsInTalent(Talent.SPEEDY_STEALTH) >= 1){
+		if (freerunCooldown == 0 && !freerunning() && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).invisible > 0 && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target).pointsInTalent(Talent.SPEEDY_STEALTH) >= 1){
 			momentumStacks = Math.min(momentumStacks + 2, 10);
 			movedLastTurn = true;
 			ActionIndicator.setAction(this);
@@ -74,7 +77,7 @@ public class Momentum extends Buff implements ActionIndicator.Action {
 		}
 
 		if (freerunTurns > 0){
-			if (target.invisible == 0 || Dungeon.hero.pointsInTalent(Talent.SPEEDY_STEALTH) < 2) {
+			if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).invisible == 0 || com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target).pointsInTalent(Talent.SPEEDY_STEALTH) < 2) {
 				freerunTurns--;
 			}
 		} else if (!movedLastTurn){
@@ -95,7 +98,7 @@ public class Momentum extends Buff implements ActionIndicator.Action {
 	public void gainStack(){
 		movedLastTurn = true;
 		if (freerunCooldown <= 0 && !freerunning()){
-			postpone(target.cooldown()+(1/target.speed()));
+			postpone(com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).cooldown()+(1/target.speed()));
 			momentumStacks = Math.min(momentumStacks + 1, 10);
 			ActionIndicator.setAction(this);
 			BuffIndicator.refreshHero();
@@ -109,7 +112,7 @@ public class Momentum extends Buff implements ActionIndicator.Action {
 	public float speedMultiplier(){
 		if (freerunning()){
 			return 2;
-		} else if (target.invisible > 0 && Dungeon.hero.pointsInTalent(Talent.SPEEDY_STEALTH) == 3){
+		} else if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).invisible > 0 && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target).pointsInTalent(Talent.SPEEDY_STEALTH) == 3){
 			return 2;
 		} else {
 			return 1;
@@ -118,7 +121,7 @@ public class Momentum extends Buff implements ActionIndicator.Action {
 	
 	public int evasionBonus( int heroLvl, int excessArmorStr ){
 		if (freerunTurns > 0) {
-			return heroLvl/2 + excessArmorStr*Dungeon.hero.pointsInTalent(Talent.EVASIVE_ARMOR);
+			return heroLvl/2 + excessArmorStr*com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(target).pointsInTalent(Talent.EVASIVE_ARMOR);
 		} else {
 			return 0;
 		}
@@ -215,6 +218,11 @@ public class Momentum extends Buff implements ActionIndicator.Action {
 	@Override
 	public int actionIcon() {
 		return HeroIcon.MOMENTUM;
+	}
+
+	//multiplayer fork (coop35 run 4): the meter's text (see Berserk)
+	public String coopMeterText() {
+		return Integer.toString((int)momentumStacks);
 	}
 
 	@Override

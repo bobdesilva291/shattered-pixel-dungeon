@@ -37,8 +37,23 @@ public class WndOptions extends Window {
 	protected static final int MARGIN 		= 2;
 	protected static final int BUTTON_HEIGHT	= 18;
 
+	//multiplayer fork (coop35 run 3): what this window asks, kept so the
+	//co-op host can relay a window opened by player 2's item action to the
+	//guest's screen instead of showing it on player 1's (CoopSession
+	//.suppressAllyWindow), and apply the guest's answer (coopSelect)
+	private String coopTitle;
+	private String coopMessage;
+	private String[] coopOptions = new String[0];
+
+	public String coopTitle(){ return coopTitle; }
+	public String coopMessage(){ return coopMessage; }
+	public String[] coopOptions(){ return coopOptions; }
+	public boolean coopEnabled( int index ){ return enabled(index); }
+	public void coopSelect( int index ){ onSelect(index); }
+
 	public WndOptions(Image icon, String title, String message, String... options) {
 		super();
+		coopTitle = title;
 
 		int width = PixelScene.landscape() ? WIDTH_L : WIDTH_P;
 
@@ -56,6 +71,7 @@ public class WndOptions extends Window {
 	
 	public WndOptions( String title, String message, String... options ) {
 		super();
+		coopTitle = title;
 
 		int width = PixelScene.landscape() ? WIDTH_L : WIDTH_P;
 
@@ -74,6 +90,8 @@ public class WndOptions extends Window {
 	}
 
 	protected void layoutBody(float pos, String message, String... options){
+		coopMessage = message;
+		coopOptions = options == null ? new String[0] : options.clone();
 		int width = PixelScene.landscape() ? WIDTH_L : WIDTH_P;
 
 		RenderedTextBlock tfMesage = PixelScene.renderTextBlock( 6 );

@@ -127,7 +127,9 @@ public class Thief extends Mob {
 		damage = super.attackProc( enemy, damage );
 		
 		if (alignment == Alignment.ENEMY && item == null
-				&& enemy instanceof Hero && steal( (Hero)enemy )) {
+				//multiplayer fork (coop35 run 3): player 2's body too (his own pack)
+				&& com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(enemy) != null
+				&& steal( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(enemy) )) {
 			state = FLEEING;
 		}
 
@@ -151,7 +153,12 @@ public class Thief extends Mob {
 
 			GLog.w( Messages.get(Thief.class, "stole", toSteal.name()) );
 			if (!toSteal.stackable) {
-				Dungeon.quickslot.convertToPlaceholder(toSteal);
+				//multiplayer fork (coop35 run 3): the victim's own quickslot bar
+				if (hero instanceof com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero) {
+					((com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero) hero).quickslot.convertToPlaceholder(toSteal);
+				} else {
+					Dungeon.quickslot.convertToPlaceholder(toSteal);
+				}
 			}
 			Item.updateQuickslot();
 

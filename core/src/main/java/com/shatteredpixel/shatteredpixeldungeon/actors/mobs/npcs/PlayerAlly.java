@@ -28,6 +28,7 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Hunger;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
+import com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero;
 import com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession;
 import com.shatteredpixel.shatteredpixeldungeon.items.Heap;
 import com.shatteredpixel.shatteredpixeldungeon.items.Item;
@@ -74,20 +75,194 @@ public class PlayerAlly extends DirectableAlly {
 		//actPriority is inherited from DirectableAlly: MOB_PRIO + 1, before other mobs
 	}
 
-	//placeholder combat stats for the local proof, roughly a lvl 1 hero with a basic weapon
+	//***
+	// coop35: player 2's character sheet (see coop/CoopAllyHero). His
+	// belongings, class, subclass, talents, level, exp, STR and HT live
+	// on a Hero instance that never acts; every combat stat is the
+	// hero's own formula evaluated on that sheet (synced from this body
+	// first), replacing the coop33 placeholders (20 HP, 2-6, 10, 5).
+	//***
+
+	private final CoopAllyHero sheet = new CoopAllyHero();
+	{
+		//host / offline: the live sheet, delegating to this body. The
+		//co-op guest's copy is display-only (never bound: its buffs and
+		//passives stay inert on the sheet itself)
+		if (!CoopSession.isGuest()) sheet.bind(this);
+		//a fresh body carries a fresh lvl-1 sheet's HT (20, as before)
+		HP = HT = sheet.HT;
+	}
+
+	//whether the sheet has received its class's starting kit. Saved, so
+	//the kit is given exactly once per run (first session scene with a
+	//class picked, see CoopSession.ensureAllyKit)
+	private boolean kitGiven = false;
+	private static final String COOP_SHEET = "coop_sheet";
+	private static final String COOP_KIT = "coop_kit";
+	private static final String COOP_QS = "coop_qs";
+
+	public CoopAllyHero sheet() {
+		return sheet;
+	}
+
+	public boolean kitGiven() {
+		return kitGiven;
+	}
+
+	public void markKitGiven() {
+		kitGiven = true;
+	}
+
+	//time an item action / pickup charged to the sheet (CoopAllyHero.spend):
+	//lands on this body's clock, exactly where vanilla's hero.spend lands
+	public void coopSpendFromSheet(float time) {
+		spend(time);
+	}
+
 	@Override
 	public int damageRoll() {
-		return Random.NormalIntRange(2, 6);
+		sheet.syncFromBody();
+		return sheet.damageRoll();
 	}
 
 	@Override
 	public int attackSkill(Char target) {
-		return 10;
+		sheet.syncFromBody();
+		return sheet.attackSkill(target);
 	}
 
 	@Override
 	public int defenseSkill(Char enemy) {
-		return 5;
+		sheet.syncFromBody();
+		return sheet.defenseSkill(enemy);
+	}
+
+	@Override
+	public int drRoll() {
+		sheet.syncFromBody();
+		return sheet.drRoll();
+	}
+
+	@Override
+	public int attackProc(Char enemy, int damage) {
+		sheet.syncFromBody();
+		int dmg = sheet.attackProc(enemy, damage);
+		//weapon procs may heal the attacker (vampiric etc.) on the sheet
+		sheet.syncToBody();
+		return dmg;
+	}
+
+	@Override
+	public int defenseProc(Char enemy, int damage) {
+		sheet.syncFromBody();
+		int dmg = sheet.defenseProc(enemy, damage);
+		sheet.syncToBody();
+		//the Mob side of defenseProc (aggro bookkeeping is for enemies;
+		//Char.defenseProc already ran inside the sheet's chain)
+		return dmg;
+	}
+
+	@Override
+	public float speed() {
+		sheet.syncFromBody();
+		return sheet.speed();
+	}
+
+	@Override
+	public float attackDelay() {
+		sheet.syncFromBody();
+		return sheet.attackDelay();
+	}
+
+	@Override
+	protected boolean canAttack(Char enemy) {
+		sheet.syncFromBody();
+		return sheet.canAttack(enemy);
+	}
+
+	//coop35 (W5/W1, run 2): the info window (either screen) shows player
+	//2's real level, class, subclass and gear. On the guest the sheet is
+	//the host's last synced copy (CoopSession.guestSheet)
+	@Override
+	public String description() {
+		StringBuilder sb = new StringBuilder(super.description());
+		CoopAllyHero s = CoopSession.isGuest() ? CoopSession.guestSheet() : sheet;
+		if (s == null) s = sheet;
+		sb.append("\n\nLevel ").append(s.lvl);
+		if (s.heroClass != null && kitGiven) sb.append(' ').append(s.heroClass.title());
+		if (s.subClass != null && s.subClass != com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroSubClass.NONE) {
+			sb.append(" (").append(s.subClass.title()).append(')');
+		}
+		sb.append(", ").append(s.exp).append('/').append(s.maxExp()).append(" XP.");
+		if (s.belongings.weapon != null) sb.append("\nWeapon: ").append(s.belongings.weapon.name());
+		if (s.belongings.armor != null) sb.append("\nArmor: ").append(s.belongings.armor.name());
+		return sb.toString();
+	}
+
+	@Override
+	public String defenseVerb() {
+		return sheet.defenseVerb();
+	}
+
+	//glyph levels (AntiMagic, Brimstone, ...) are read off the defender:
+	//player 2's own armor
+	@Override
+	public int glyphLevel(Class<? extends com.shatteredpixel.shatteredpixeldungeon.items.armor.Armor.Glyph> cls) {
+		return sheet.glyphLevel(cls);
+	}
+
+	//***
+	// coop35 (W2): player 2's item action in flight. Set when the ally's
+	// input point consumes an ITEM order (CoopSession.allyInputPoint),
+	// cleared when the action releases him (the sheet's next(), an
+	// operate animation's completion, or a zero-time/refused action).
+	// While set the ally is parked (act returns false), counts as
+	// committed for the metronome gate, and is never woken by input.
+	//***
+	private volatile boolean itemInFlight = false;
+
+	public boolean itemInFlight() {
+		return itemInFlight;
+	}
+
+	public void beginItemAction() {
+		clearOrders();
+		itemInFlight = true;
+	}
+
+	public void endItemAction() {
+		itemInFlight = false;
+	}
+
+	@Override
+	public void onOperateComplete() {
+		//an item action's operate animation (reading, applying, ...):
+		//vanilla's hero ends the action here (Hero.onOperateComplete ->
+		//next()); for player 2 that is the item-action release
+		if (itemInFlight) {
+			CoopSession.allyItemActionReleased(this);
+			return;
+		}
+		super.onOperateComplete();
+	}
+
+	//coop35 (W5): the killer's XP. Mob.die credits player 2 instead of
+	//the hero when player 2 dealt the kill (CoopSession.allyGetsKillCredit)
+	public void earnExp(int exp, Class source) {
+		sheet.syncFromBody();
+		int oldLvl = sheet.lvl;
+		sheet.earnExpQuiet(exp, source);
+		sheet.syncToBody();
+		if (sheet.lvl > oldLvl) {
+			//the hero's level-up line and effect, credited to player 2
+			if (sprite != null) {
+				GLog.newLine();
+				GLog.p(Messages.get(PlayerAlly.class, "coop_new_level", CoopSession.playerName(true), sheet.lvl));
+				sprite.showStatus(com.shatteredpixel.shatteredpixeldungeon.sprites.CharSprite.POSITIVE,
+						Messages.get(com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero.class, "level_up"));
+				Sample.INSTANCE.play(Assets.Sounds.LEVELUP);
+			}
+		}
 	}
 
 	//***
@@ -131,16 +306,52 @@ public class PlayerAlly extends DirectableAlly {
 		super.storeInBundle(bundle);
 		//only while downed: every other save/snapshot is unchanged
 		if (downed) bundle.put(COOP_DOWNED, true);
+		//coop35: player 2's sheet (inventory, level, class, talents) rides
+		//in the body's bundle, so it travels with every save, floor change
+		//and floor snapshot exactly as the body does. Item bundles record
+		//their quickslot position against Dungeon.quickslot, so player 2's
+		//own quickslot bar stands in for the duration.
+		//(run 2: stored WITHOUT swapping Dungeon.quickslot, which this
+		//store can run off-thread for a floor snapshot; his quickslot bar
+		//rides beside the sheet as item refs instead)
+		Bundle sb = new Bundle();
+		sheet.storeInBundle(sb);
+		sb.put(COOP_QS, CoopSession.allyQuickslotRefs(sheet));
+		bundle.put(COOP_SHEET, sb);
+		if (kitGiven) bundle.put(COOP_KIT, true);
 	}
 
 	@Override
 	public void restoreFromBundle(Bundle bundle) {
 		super.restoreFromBundle(bundle);
 		downed = bundle.getBoolean(COOP_DOWNED);
+		kitGiven = bundle.getBoolean(COOP_KIT);
+		//coop35 run 2: the body's restore attached every buff to the body,
+		//hero-only ones included; point those back at the sheet
+		sheet.retargetHeroBuffs();
+		//coop35: after the body's own buffs (the vanilla Hero order:
+		//Char buffs first, then belongings re-activate their passives).
+		//Absent in pre-coop35 saves: a fresh lvl-1 sheet (kit given later).
+		if (bundle.contains(COOP_SHEET)) {
+			Bundle sb = bundle.getBundle(COOP_SHEET);
+			sheet.restoreFromBundle(sb);
+			CoopSession.applyAllyQuickslotRefs(sheet, sb.contains(COOP_QS) ? sb.getStringArray(COOP_QS) : null);
+			sheet.syncToBodyStats();
+			//the class pick is session-static (not saved); the sheet
+			//remembers it once the kit was given
+			if (kitGiven && chosenClass == null) chosenClass = sheet.heroClass;
+		}
 	}
 
 	@Override
 	public void die(Object cause) {
+		//coop35 (W4): the holder's death trigger resolves FIRST: an ankh
+		//in player 2's OWN inventory saves him exactly as the hero's ankh
+		//saves the hero (CoopSession.allyAnkhSaves). Saved = no downing,
+		//no death. Consumed or absent: the coop34 flow below.
+		if (CoopSession.allyAnkhSaves(this, cause)) {
+			return;
+		}
 		//coop34 (W5): with the downed/revive option on and player 1 alive,
 		//player 2 is downed instead of dying (see CoopSession.tryDownAlly)
 		if (CoopSession.tryDownAlly(this, cause)) {
@@ -332,6 +543,13 @@ public class PlayerAlly extends DirectableAlly {
 
 	private volatile int targetCell = -1;
 	private volatile Char targetEnemy = null;
+
+	//coop35 run 4: the enemy his current order targets (null = none);
+	//read by the metamorphosed Shield of Light passive
+	public Char coopTargetEnemy() {
+		Char t = targetEnemy;
+		return (t != null && t.isAlive()) ? t : null;
+	}
 	private volatile boolean waitQueued = false;
 	private volatile boolean awaitingInput = false;
 
@@ -408,8 +626,9 @@ public class PlayerAlly extends DirectableAlly {
 	//coop33 (W5): the ally's commitment fact for the session gate: an
 	//order in its fields, or an attack swing still resolving
 	public boolean isCommitted() {
-		if (clearRequested) return attackInFlight;
-		return hasOrders() || attackInFlight;
+		//coop35: an item action in flight is real engine time too
+		if (clearRequested) return attackInFlight || itemInFlight;
+		return hasOrders() || attackInFlight || itemInFlight;
 	}
 
 	//coop33 (W5b): player 2's X button. Set from the net reader
@@ -605,12 +824,84 @@ public class PlayerAlly extends DirectableAlly {
 		//coop34 (W5): a downed body takes nothing and fires no interrupt
 		//(interruptMove would clear player 1's queue every tick)
 		if (downed) return;
+		//coop35 run 3: Hero.damage parity. Hero.damage never runs for
+		//player 2 (his sheet delegates damage here), so its player-only
+		//steps are mirrored here, in its order, for his own buffs (they
+		//live on this body) and talents (his sheet):
+		//  - time stasis immunity
+		if (buff(com.shatteredpixel.shatteredpixeldungeon.items.artifacts.TimekeepersHourglass.timeStasis.class) != null
+				|| buff(com.shatteredpixel.shatteredpixeldungeon.actors.buffs.TimeStasis.class) != null) {
+			return;
+		}
+		//  - pain wakes him from drowsiness
+		if (buff(com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Drowsy.class) != null) {
+			com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff.detach(this, com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Drowsy.class);
+			GLog.w(CoopSession.attributed(true, Messages.get(com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero.class, "pain_resist")));
+		}
+		float damage = dmg;
+		//  - non-character damage: Endure, the Challenge arena, Meditate
+		//    (character damage was already reduced on the attack path)
+		if (!(src instanceof Char)) {
+			com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.warrior.Endure.EndureTracker endure =
+					buff(com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.warrior.Endure.EndureTracker.class);
+			if (endure != null) {
+				damage = endure.adjustDamageTaken(dmg);
+			}
+			if (buff(com.shatteredpixel.shatteredpixeldungeon.items.scrolls.exotic.ScrollOfChallenge.ChallengeArena.class) != null) {
+				damage *= 0.67f;
+			}
+			if (buff(com.shatteredpixel.shatteredpixeldungeon.actors.buffs.MonkEnergy.MonkAbility.Meditate.MeditateResistance.class) != null) {
+				damage *= 0.2f;
+			}
+		}
+		//  - Iron Stomach while eating
+		if (buff(com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent.WarriorFoodImmunity.class) != null) {
+			int pts = sheet.pointsInTalent(com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent.IRON_STOMACH);
+			if (pts == 1)       damage /= 4f;
+			else if (pts == 2)  damage = 0;
+		}
+		dmg = Math.round(damage);
+		//coop35 (W5, run 2): Hero.damage's Ring of Tenacity reduction, for
+		//player 2's own ring (its buff lives on this body)
+		if (dmg > 0) {
+			dmg = (int)Math.ceil(dmg * com.shatteredpixel.shatteredpixeldungeon.items.rings.RingOfTenacity.effectiveDamageMultiplier(this));
+		}
+		int preHP = HP + shielding();
+		if (src instanceof Hunger) preHP -= shielding();
 		super.damage(dmg, src);
+		//  - the Duelist's Challenge counts the damage he actually took
+		int postHP = HP + shielding();
+		if (src instanceof Hunger) postHP -= shielding();
+		if (preHP - postHP > 0) {
+			com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.duelist.Challenge.DuelParticipant duel =
+					buff(com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.duelist.Challenge.DuelParticipant.class);
+			if (duel != null) duel.addDamage(preHP - postHP);
+		}
 		//damage from non-attack sources (fire, traps, and so on) also
 		//interrupts, with the same exceptions Hero.damage makes
 		if (!(src instanceof Hunger || src instanceof Viscosity.DeferedDamage)) {
 			interruptMove();
 		}
+	}
+
+	//coop35 run 3: Hero.isAlive's Deathless Fury, for player 2. A berserker
+	//at 0 HP whose rage can carry him (Berserk.berserking starts it with the
+	//talent) stays alive while the rage shield lasts; Berserk.act then
+	//kills him through his sheet (die -> this body's die: ankh, downed,
+	//death) when it runs out. Cached like Hero's, as isAlive is read while
+	//drawing. A downed body keeps its coop34 semantics untouched.
+	private transient com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Berserk coopBerserk;
+
+	@Override
+	public boolean isAlive() {
+		if (HP <= 0 && !deathMarked && !downed && sheet != null) {
+			if (coopBerserk == null || coopBerserk.target == null) {
+				coopBerserk = buff(com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Berserk.class);
+			}
+			return coopBerserk != null && coopBerserk.berserking();
+		}
+		coopBerserk = null;
+		return super.isAlive();
 	}
 
 	//enemies this character could see as of its last turn, used to spot
@@ -651,6 +942,24 @@ public class PlayerAlly extends DirectableAlly {
 				return false;
 			}
 			attackInFlight = false;
+		}
+
+		//coop35 (W2): an item action is running for player 2 (render
+		//thread, his sheet as the user): stay parked until it releases
+		//us, exactly as the hero stays parked through a W10 activation
+		if (itemInFlight) {
+			if (CoopSession.active) {
+				awaitingInput = false;
+				return false;
+			}
+			itemInFlight = false;
+		}
+
+		//coop35: keep the sheet's view of the body fresh each turn, and
+		//hand out the class starting kit once (host, class picked)
+		sheet.syncFromBody();
+		if (CoopSession.active && CoopSession.isHost() && !kitGiven && chosenClass != null) {
+			CoopSession.ensureAllyKit(this);
 		}
 
 		//same FOV upkeep Char.act performs, so our pathfinding works
@@ -975,9 +1284,15 @@ public class PlayerAlly extends DirectableAlly {
 			//inside the acting block: Heap.pickUp logs the
 			//"Player 2 picked up" line (W4) and the pickup's time
 			//charge is redirected to this character (W2)
+			//coop35 (W1): into player 2's OWN backpack: the hero's pickup
+			//code runs with player 2's sheet as the hero (CoopSession.asAlly),
+			//so Item.collect, quickslot placeholders and the pickup's time
+			//charge (spendAndNextOutsideAction -> this body) are his
+			final boolean[] picked = {false};
+			CoopSession.asAlly(this, () -> picked[0] = item.doPickUp(sheet, pos));
 			try {
 				CoopSession.beginAllyAction();
-				if (item.doPickUp(Dungeon.hero, pos)) {
+				if (picked[0]) {
 					heap.pickUp();
 				} else if (!(item instanceof com.shatteredpixel.shatteredpixeldungeon.items.Dewdrop
 						|| item instanceof com.shatteredpixel.shatteredpixeldungeon.items.artifacts.TimekeepersHourglass.sandBag
@@ -996,13 +1311,16 @@ public class PlayerAlly extends DirectableAlly {
 			} finally {
 				CoopSession.endAllyAction();
 			}
-			//the pickup's own time (Item.pickupDelay, charged through
-			//Hero.spendAndNextOutsideAction and redirected here)
+			//the pickup's own time (Item.pickupDelay): coop35 charges it
+			//straight to this body through the sheet (CoopAllyHero.
+			//spendAndNextOutsideAction); the coop33 redirect remains for
+			//any hero-side charge made while acting
 			float t = takeActingCharge();
 			if (t > 0) {
 				spend(t);
 				return true;
 			}
+			if (picked[0]) return true;
 		}
 		return false;
 	}

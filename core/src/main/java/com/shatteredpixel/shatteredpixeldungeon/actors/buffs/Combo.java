@@ -290,7 +290,7 @@ public class Combo extends Buff implements ActionIndicator.Action {
 		if (move == ComboMove.PARRY){
 			parryUsed = true;
 			comboTime = Math.max(comboTime, 5f);
-			Invisibility.dispel();
+			Invisibility.dispel(target); //coop35 run 4: the combo's owner
 			Buff.affect(target, ParryTracker.class, Actor.TICK);
 			((Hero)target).spendAndNext(Actor.TICK);
 			Dungeon.hero.busy();
@@ -425,7 +425,7 @@ public class Combo extends Buff implements ActionIndicator.Action {
 			}
 		}
 
-		Invisibility.dispel();
+		Invisibility.dispel(hero); //coop35 run 4
 
 		//Post-attack behaviour
 		switch(moveBeingUsed){

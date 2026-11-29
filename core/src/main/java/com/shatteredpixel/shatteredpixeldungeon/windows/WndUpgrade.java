@@ -68,6 +68,8 @@ public class WndUpgrade extends Window {
 
 	private Item upgrader;
 	private boolean force;
+	//coop35 run 3: kept for doUpgrade (was only a constructor parameter)
+	private Item toUpgrade;
 
 	private RedButton btnUpgrade;
 	private RedButton btnCancel;
@@ -76,6 +78,7 @@ public class WndUpgrade extends Window {
 
 		this.upgrader = upgrader;
 		this.force = force;
+		this.toUpgrade = toUpgrade;
 
 		IconTitle title = new IconTitle( new ItemSprite(upgrader), Messages.get(this, "title") );
 
@@ -433,26 +436,7 @@ public class WndUpgrade extends Window {
 			protected void onClick() {
 				super.onClick();
 
-				ScrollOfUpgrade.upgrade(Dungeon.hero);
-
-				Item upgraded = toUpgrade;
-				if (upgrader instanceof ScrollOfUpgrade){
-					((ScrollOfUpgrade) upgrader).readAnimation();
-					upgraded = ((ScrollOfUpgrade) upgrader).upgradeItem(toUpgrade);
-					Sample.INSTANCE.play( Assets.Sounds.READ );
-				} else if (upgrader instanceof MagicalInfusion){
-					((MagicalInfusion) upgrader).useAnimation();
-					upgraded = ((MagicalInfusion) upgrader).upgradeItem(toUpgrade);
-				}
-
-				if (!force) upgrader.detach(Dungeon.hero.belongings.backpack);
-				Item moreUpgradeItem = Dungeon.hero.belongings.getItem(upgrader.getClass());
-
-				hide();
-
-				if (moreUpgradeItem != null && toUpgrade.isUpgradable()){
-					GameScene.show(new WndUpgrade(moreUpgradeItem, upgraded, false));
-				}
+				doUpgrade();
 			}
 		};
 		btnUpgrade.setRect(0, bottom+2*GAP, WIDTH/2f, 16);
@@ -490,6 +474,39 @@ public class WndUpgrade extends Window {
 		super.update();
 		if (!btnUpgrade.active && Dungeon.hero.ready){
 			btnUpgrade.enable(true);
+		}
+	}
+
+	//multiplayer fork (coop35 run 3): the confirm button's action, callable
+	//by the co-op host with the guest's answer for player 2's upgrade
+	public void coopConfirm(){
+		doUpgrade();
+	}
+
+	public String coopItemName(){
+		return toUpgrade == null ? "" : toUpgrade.name();
+	}
+
+	private void doUpgrade(){
+		ScrollOfUpgrade.upgrade(Dungeon.hero);
+
+		Item upgraded = toUpgrade;
+		if (upgrader instanceof ScrollOfUpgrade){
+			((ScrollOfUpgrade) upgrader).readAnimation();
+			upgraded = ((ScrollOfUpgrade) upgrader).upgradeItem(toUpgrade);
+			Sample.INSTANCE.play( Assets.Sounds.READ );
+		} else if (upgrader instanceof MagicalInfusion){
+			((MagicalInfusion) upgrader).useAnimation();
+			upgraded = ((MagicalInfusion) upgrader).upgradeItem(toUpgrade);
+		}
+
+		if (!force) upgrader.detach(Dungeon.hero.belongings.backpack);
+		Item moreUpgradeItem = Dungeon.hero.belongings.getItem(upgrader.getClass());
+
+		hide();
+
+		if (moreUpgradeItem != null && toUpgrade.isUpgradable()){
+			GameScene.show(new WndUpgrade(moreUpgradeItem, upgraded, false));
 		}
 	}
 

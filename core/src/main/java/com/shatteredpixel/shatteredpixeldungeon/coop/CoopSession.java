@@ -30,6 +30,8 @@ import com.shatteredpixel.shatteredpixeldungeon.actors.Char;
 import com.shatteredpixel.shatteredpixeldungeon.actors.blobs.Blob;
 import com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Buff;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroSubClass;
+import com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroAction;
 import com.shatteredpixel.shatteredpixeldungeon.actors.hero.HeroClass;
 import com.shatteredpixel.shatteredpixeldungeon.actors.mobs.Mob;
@@ -586,6 +588,15 @@ public class CoopSession {
 				hostRouteInput(false, o);
 				break;
 			}
+			case "talent": {
+				//coop35 run 3: player 2 spends a talent point (zero time,
+				//never an order: see hostApplyAllyTalent)
+				if (role != Role.HOST) return;
+				final com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent t = parseTalent(jsonStr(line, "talent"));
+				if (t == null) return;
+				postToRender(() -> hostApplyAllyTalent(t, 0));
+				break;
+			}
 			case "qclear": {
 				//host only: the guest takes back its pending slot.
 				//Live slots and in-flight actions belong to the
@@ -621,6 +632,43 @@ public class CoopSession {
 				//host, applied to the puppets on the render thread
 				if (role != Role.GUEST) return;
 				postToRender(() -> applyDelta(line));
+				break;
+			}
+			case "allyWnd": {
+				//coop35 run 3: guest only: a window player 2's item action
+				//opened on the host, to answer here (guestShowAllyWindow)
+				if (role != Role.GUEST) return;
+				final String wid = jsonStr(line, "id");
+				final String wdata = jsonStr(line, "data");
+				final String wen = jsonStr(line, "en");
+				if (wid == null || wdata == null) return;
+				postToRender(() -> guestShowAllyWindow(wid, wdata, wen));
+				break;
+			}
+			case "allyInfo": {
+				//coop35 run 4: guest only: an info-only window player 2's
+				//action opened on the host (Divination's list)
+				if (role != Role.GUEST) return;
+				final String idata = jsonStr(line, "data");
+				if (idata == null) return;
+				postToRender(() -> guestShowAllyInfo(idata));
+				break;
+			}
+			case "allyWndClose": {
+				if (role != Role.GUEST) return;
+				postToRender(CoopSession::guestCloseAllyWindow);
+				break;
+			}
+			case "allyWndAnswer": {
+				//coop35 run 3: host only: the guest's answer to a relayed window
+				if (role != Role.HOST) return;
+				try {
+					final int aid = Integer.parseInt(jsonStr(line, "id"));
+					final int aidx = Integer.parseInt(jsonStr(line, "index"));
+					postToRender(() -> applyAllyWindowAnswer(aid, aidx));
+				} catch (RuntimeException e) {
+					//malformed: ignore
+				}
 				break;
 			}
 			case "allyClass": {
@@ -766,6 +814,151 @@ public class CoopSession {
 
 	//"Player N: <msg>" for status-style lines written in the second
 	//person (buff hero messages and the like)
+	//coop35 run 2: a status line about character ch: unchanged offline
+	//(and for player 1 when no session runs), "Player N: <msg>" in a
+	//session, player 2 when ch is his body or his sheet
+	public static String attributedFor( Object ch, String msg ) {
+		if (!active) return msg;
+		return attributed( ch instanceof CoopAllyHero || ch instanceof PlayerAlly, msg );
+	}
+
+	//coop35 run 2: the Hero behind a character: the hero himself, or
+	//player 2's sheet for his PlayerAlly body; null for anyone else.
+	//Used where vanilla casts (Hero) on an owner/attacker/target that,
+	//for player 2, is his body
+	public static Hero heroOf( Object ch ) {
+		if (ch instanceof Hero) return (Hero) ch;
+		if (ch instanceof PlayerAlly) return ((PlayerAlly) ch).sheet();
+		return null;
+	}
+
+	//coop35 run 3: player 2's sheet in a session (host, or the guest's
+	//display copy), else null. Offline: always null
+	public static Hero partnerSheet() {
+		if (!active) return null;
+		if (role == Role.GUEST) return guestSheet();
+		PlayerAlly ally = PlayerAlly.findAlly();
+		return ally == null ? null : ally.sheet();
+	}
+
+	//coop35 run 3: whose stats an item reads when it takes no user
+	//parameter (missile damage/durability rings and talents, read in a
+	//throw's deferred landing, where Dungeon.hero is player 1): the Hero
+	//carrying it, else the current item user (a thrown copy is in nobody's
+	//belongings while it flies), else Dungeon.hero. Offline: always
+	//Dungeon.hero, unchanged.
+	public static Hero holderOf( Item item ) {
+		Hero h = Dungeon.hero;
+		if (!active || item == null || h == null) return h;
+		if (h.belongings.contains(item)) return h;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally != null && ally.sheet().belongings.contains(item)) return ally.sheet();
+		if (Item.currentUser() != null) return Item.currentUser();
+		return h;
+	}
+
+	//coop35 run 2: the character on the map for a Hero: player 2's body
+	//for his sheet, the hero himself otherwise (positions, teleports)
+	public static Char bodyOf( Char ch ) {
+		if (ch instanceof CoopAllyHero && ((CoopAllyHero) ch).body() != null) return ((CoopAllyHero) ch).body();
+		return ch;
+	}
+
+	//coop35 run 4: the BLESS talent's ally aura (a metamorphosed BLESS on a
+	//non-Cleric). Vanilla reads Dungeon.hero only; in a session either
+	//player's aura counts for every ally (the best of the two). Offline:
+	//exactly vanilla's test (0 = no bonus)
+	public static int partyBlessPoints() {
+		int best = blessPointsOf( realHero() );
+		if (active) best = Math.max( best, blessPointsOf( partnerSheet() ) );
+		return best;
+	}
+
+	private static int blessPointsOf( Hero h ) {
+		if (h == null || h.heroClass == HeroClass.CLERIC
+				|| !h.hasTalent( com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent.BLESS )) return 0;
+		return h.pointsInTalent( com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent.BLESS );
+	}
+
+	//***
+	// coop35 run 4: TIME-BENDING blocks (owner-approved, Nov 28, 2026).
+	// The metronome has no meaning yet for an effect that freezes the
+	// world for one character (Swiftthistle's TimeBubble), hastes a
+	// character's clock by item (Adrenaline from the Adrenaline Dart and
+	// the Corrupting enchant), or takes a player's turns away (Paralysis
+	// on a player). In a session these effects are blocked with the
+	// standard notice; implementing them properly is queued future work.
+	// Offline (and local, non-session play) nothing changes.
+	//***
+
+	private static final HashMap<String, Float> timeBendNoticeAt = new HashMap<>();
+
+	//a player character: the hero, player 2's body, or his sheet
+	public static boolean isPlayerChar( Char ch ) {
+		return ch instanceof Hero || ch instanceof PlayerAlly;
+	}
+
+	//true (and the notice) when a time-bending effect must not happen
+	//because a session runs. subject: the player it concerns, for the
+	//log's attribution (null = no player, e.g. a corrupted mob)
+	public static boolean blockTimeBending( Char subject, String what ) {
+		if (!active) return false;
+		timeBendNotice( subject, what );
+		return true;
+	}
+
+	//as blockTimeBending, but only when the target is a player character
+	public static boolean blockTimeBendingOnPlayer( Char target, String what ) {
+		if (!active || !isPlayerChar( target )) return false;
+		timeBendNotice( target, what );
+		return true;
+	}
+
+	//rate-limited (once per effect, per player, per 10 game turns): a
+	//paralytic gas cloud re-applies every turn and must not flood the log
+	private static void timeBendNotice( Char subject, String what ) {
+		boolean p2 = subject instanceof PlayerAlly || subject instanceof CoopAllyHero;
+		String key = what + "|" + (subject == null ? 0 : (p2 ? 2 : 1));
+		float now = Actor.now();
+		synchronized (timeBendNoticeAt) {
+			Float last = timeBendNoticeAt.get( key );
+			if (last != null && now >= last && now - last < 10f) return;
+			timeBendNoticeAt.put( key, now );
+		}
+		String msg = what + " is a time-bending effect, which isn't available in online play.";
+		GLog.w( subject == null ? msg : attributed( p2, msg ) );
+	}
+
+	//coop35 run 4: can player h see this cell? Ability target checks read
+	//Dungeon.level.heroFOV, which is player 1's vision even inside the
+	//swap; player 2's is his body's own fieldOfView (refreshed at the top
+	//of each of his acts). Offline / player 1: exactly heroFOV[cell]
+	public static boolean seesCell( Hero h, int cell ) {
+		if (h instanceof CoopAllyHero) {
+			PlayerAlly b = ((CoopAllyHero) h).body();
+			boolean[] fov = b == null ? null : b.fieldOfView;
+			return fov != null && cell >= 0 && cell < fov.length && fov[cell];
+		}
+		return Dungeon.level.heroFOV[cell];
+	}
+
+	//coop35 run 4: is ch the character of player h himself (his body for
+	//player 2's sheet)? Offline: exactly ch == h
+	public static boolean isSelf( Hero h, Char ch ) {
+		return ch != null && (ch == h || ch == bodyOf(h));
+	}
+
+	//coop35 run 4: the enemy a player is focused on (the metamorphosed
+	//Shield of Light passive): player 1's is the host's target indicator,
+	//as vanilla; player 2's is his body's attack target
+	public static Char focusTargetOf( Hero h ) {
+		if (h instanceof CoopAllyHero) {
+			PlayerAlly b = ((CoopAllyHero) h).body();
+			return b == null ? null : b.coopTargetEnemy();
+		}
+		return com.shatteredpixel.shatteredpixeldungeon.ui.TargetHealthIndicator.instance.target();
+	}
+
 	public static String attributed( boolean player2, String msg ) {
 		return com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(
 				PlayerAlly.class, "coop_status", playerName( player2 ), msg );
@@ -797,6 +990,25 @@ public class CoopSession {
 			this.cell = -1;
 			this.ability = ability;
 		}
+
+		//coop35: kind "ITEM", player 2 only (player 1's item actions are
+		//ABILITY closures): which of player 2's items (itemRef, see
+		//itemRefOf), which action, and the pre-composed target (a cell,
+		//or another of player 2's items), chosen on the guest's screen
+		String itemRef = null;
+		String action = null;
+		int tCell = -1;
+		String tItem = null;
+
+		Order(String itemRef, String action, int tCell, String tItem) {
+			this.kind = "ITEM";
+			this.cell = -1;
+			this.ability = null;
+			this.itemRef = itemRef;
+			this.action = action;
+			this.tCell = tCell;
+			this.tItem = tItem;
+		}
 	}
 
 	private static final Object queueLock = new Object();
@@ -821,6 +1033,8 @@ public class CoopSession {
 	private static float hostHeroSlotTicks = 0;
 	private static float hostAllySlotTicks = 0;
 	private static void resetQueueState() {
+		//coop35 run 3: no relayed window survives a queue reset
+		pendingAllyWnd = null;
 		heroAbilityInFlight = false;
 		pendingHeroAbility = null;
 		synchronized (queueLock) {
@@ -907,6 +1121,9 @@ public class CoopSession {
 	//UI entry point that can invoke an item action checks here
 	//first. Returns true when the caller must not proceed.
 	public static boolean blockItemUse() {
+		//coop35: item use is routed (routeItemAction); the backstop stays
+		//closed only for direct, unrouted calls
+		if (itemActionOpen()) return false;
 		if (active) {
 			//coop34 (W4): input feedback, local to the clicker
 			localWarning("Item use isn't available in online play yet.");
@@ -990,6 +1207,1533 @@ public class CoopSession {
 	//and counted by curAction)
 	public static void noteHeroReleased() {
 		heroAbilityInFlight = false;
+	}
+
+	//***
+	// coop35: item use for both players, and player 2's sheet
+	//***
+
+	//Item.execute's session backstop (blockItemUse) is open while a
+	//routed item action runs: player 1's ABILITY closure, player 2's
+	//runAllyItemAction. Render thread only.
+	private static int itemActionDepth = 0;
+
+	//true while Dungeon.hero / Dungeon.quickslot are temporarily player
+	//2's sheet (asAlly). Off-thread readers that must see player 1
+	//(the delta thread, input routing) use realHero().
+	private static volatile int allySwapDepth = 0;
+	//run 2: bumped on every swap entry. The off-thread delta pass and
+	//snapshot builder read Dungeon.hero; a pass that overlapped a swap
+	//may have read player 2's sheet as "the hero" and is discarded
+	private static volatile int swapEpoch = 0;
+	private static volatile Hero swapRealHero = null;
+	//a release requested while the swap was active, performed once the
+	//swap is undone (so no actor can run against the swapped globals)
+	private static PlayerAlly deferredRelease = null;
+
+	public static boolean allySwapActive() {
+		return allySwapDepth > 0;
+	}
+
+	//player 1's Hero, even while Dungeon.hero is player 2's sheet
+	public static Hero realHero() {
+		Hero h = swapRealHero;
+		return (allySwapDepth > 0 && h != null) ? h : Dungeon.hero;
+	}
+
+	//runs r with Dungeon.quickslot = player 2's quickslot bar: item
+	//bundles store/restore their quickslot position against it, and
+	//collect/detach keep it up to date
+	public static void withAllyQuickslot(CoopAllyHero sheet, Runnable r) {
+		QuickSlot prev = Dungeon.quickslot;
+		if (prev == sheet.quickslot) {
+			r.run();
+			return;
+		}
+		Dungeon.quickslot = sheet.quickslot;
+		try {
+			r.run();
+		} finally {
+			Dungeon.quickslot = prev;
+		}
+	}
+
+	//runs r with player 2's sheet as THE hero: Dungeon.hero and
+	//Dungeon.quickslot point at the sheet, synced from the body first
+	//and copied back after. Every synchronous Dungeon.hero read inside
+	//an item's code paths therefore resolves to player 2 (his
+	//belongings, his class, his stats, his buffs via delegation). Host
+	//only. Used where the actor thread is parked on the ally (item
+	//actions, render thread) or IS the ally (pickups, the starting kit,
+	//actor thread), so no other actor runs against the swapped globals.
+	public static void asAlly(PlayerAlly ally, Runnable r) {
+		CoopAllyHero sheet = ally.sheet();
+		if (Dungeon.hero == sheet) {
+			r.run();
+			return;
+		}
+		Hero real = Dungeon.hero;
+		QuickSlot realQ = Dungeon.quickslot;
+		sheet.syncFromBody();
+		swapRealHero = real;
+		swapEpoch++;
+		allySwapDepth++;
+		beginAllyAction();
+		Dungeon.hero = sheet;
+		Dungeon.quickslot = sheet.quickslot;
+		try {
+			r.run();
+		} finally {
+			Dungeon.hero = real;
+			Dungeon.quickslot = realQ;
+			endAllyAction();
+			allySwapDepth--;
+			if (allySwapDepth == 0) swapRealHero = null;
+			sheet.syncToBody();
+			if (allySwapDepth == 0 && deferredRelease != null) {
+				PlayerAlly rel = deferredRelease;
+				deferredRelease = null;
+				releaseAllyNow(rel);
+			}
+		}
+	}
+
+	//host: give player 2 his class's starting kit, once per run
+	//(mirrors Dungeon.init's HeroClass.initHero for a fresh hero: the
+	//same items, equipped/collected/quickslotted the same way, into his
+	//own sheet). Actor thread, from PlayerAlly.act.
+	public static void ensureAllyKit(PlayerAlly ally) {
+		if (!active || role != Role.HOST || ally == null || ally.kitGiven()) return;
+		HeroClass cls = PlayerAlly.chosenClass;
+		if (cls == null) return;
+		ally.markKitGiven();
+		CoopAllyHero sheet = ally.sheet();
+		asAlly(ally, () -> cls.initHero(sheet));
+		//run 2: the hero's Hero.live() (Regeneration + Hunger), for him
+		sheet.ensureLife();
+		sheet.updateHT(false);
+		sheet.HP = sheet.HT;
+		ally.HT = sheet.HT;
+		ally.HP = Math.min(ally.HP, ally.HT);
+		GLog.i(playerName(true) + " starts with the " + cls.title() + "'s kit.");
+	}
+
+	//player 2's item reference: "e<k>" for equipped slot k (weapon,
+	//armor, artifact, misc, ring, secondWep), "b<i>" for the backpack's
+	//i-th top-level item, "b<i>.<j>" for item j inside the bag at i.
+	//Both sides hold the same sheet state (the guest's is restored from
+	//the host's bundle), so a ref resolves to the same item; the host
+	//re-validates on execution.
+	public static String itemRefOf(Hero sheet, Item item) {
+		if (sheet == null || item == null) return null;
+		Item[] eq = equippedItems(sheet);
+		for (int k = 0; k < eq.length; k++) {
+			if (eq[k] == item) return "e" + k;
+		}
+		ArrayList<Item> pack = sheet.belongings.backpack.items;
+		for (int i = 0; i < pack.size(); i++) {
+			Item it = pack.get(i);
+			if (it == item) return "b" + i;
+			if (it instanceof com.shatteredpixel.shatteredpixeldungeon.items.bags.Bag) {
+				ArrayList<Item> inner = ((com.shatteredpixel.shatteredpixeldungeon.items.bags.Bag) it).items;
+				for (int j = 0; j < inner.size(); j++) {
+					if (inner.get(j) == item) return "b" + i + "." + j;
+				}
+			}
+		}
+		return null;
+	}
+
+	public static Item resolveItemRef(Hero sheet, String ref) {
+		if (sheet == null || ref == null || ref.length() < 2) return null;
+		//run 2: an intent's ref carries the item's class ("b3~Name"): the
+		//guest composed it against its last synced copy, so a pack that
+		//changed meanwhile must not resolve it to a different item
+		int tilde = ref.indexOf('~');
+		if (tilde > 0) {
+			Item it = resolveItemRef(sheet, ref.substring(0, tilde));
+			return it != null && it.getClass().getSimpleName().equals(ref.substring(tilde + 1)) ? it : null;
+		}
+		try {
+			if (ref.charAt(0) == 'e') {
+				int k = Integer.parseInt(ref.substring(1));
+				Item[] eq = equippedItems(sheet);
+				return k >= 0 && k < eq.length ? eq[k] : null;
+			}
+			if (ref.charAt(0) == 'b') {
+				String[] f = ref.substring(1).split("\\.");
+				ArrayList<Item> pack = sheet.belongings.backpack.items;
+				int i = Integer.parseInt(f[0]);
+				if (i < 0 || i >= pack.size()) return null;
+				Item it = pack.get(i);
+				if (f.length == 1) return it;
+				if (!(it instanceof com.shatteredpixel.shatteredpixeldungeon.items.bags.Bag)) return null;
+				ArrayList<Item> inner = ((com.shatteredpixel.shatteredpixeldungeon.items.bags.Bag) it).items;
+				int j = Integer.parseInt(f[1]);
+				return j >= 0 && j < inner.size() ? inner.get(j) : null;
+			}
+		} catch (NumberFormatException e) {
+			return null;
+		}
+		return null;
+	}
+
+	//the single UI entry for item actions in a session (WndUseItem,
+	//quickslots, the inventory pane's default action, right-click
+	//menus). Returns true when the caller must NOT run the vanilla
+	//execute itself (the session took it, or refused it).
+	//Host: player 1's action becomes an ABILITY order (coop33 W10):
+	//consumed at his input point once the metronome gate passes, run on
+	//the render thread against the parked hero exactly as a vanilla
+	//click, its own vanilla time charge (spendAndNext) releasing him.
+	//Guest: player 2's action is composed here (target cell / target
+	//item picked on the guest's screen) and sent as an ITEM intent; the
+	//host executes it (runAllyItemAction). The guest never executes.
+	public static boolean routeItemAction(Item item, String action) {
+		if (!active) return false;
+		if (item == null || action == null) return true;
+		if (localDowned()) {
+			localWarning("You are down. Your partner can revive you.");
+			return true;
+		}
+		String refusal = sessionItemRefusal(item, action);
+		if (refusal != null) {
+			localWarning(refusal);
+			return true;
+		}
+		if (role == Role.HOST) {
+			final Hero hero = Dungeon.hero;
+			submitHeroAbility(() -> {
+				itemActionDepth++;
+				try {
+					item.execute(hero, action);
+				} finally {
+					itemActionDepth--;
+				}
+			});
+			return true;
+		}
+		if (role == Role.GUEST) {
+			final CoopAllyHero sheet = guestSheet();
+			final String ref = itemRefOf(sheet, item);
+			if (ref == null) return true;
+			if (actionNeedsChoice(item, action)) {
+				final boolean mask = item instanceof com.shatteredpixel.shatteredpixeldungeon.items.TengusMask;
+				ArrayList<String> names = new ArrayList<>();
+				if (mask) {
+					for (HeroSubClass w : sheet.heroClass.subClasses()) names.add(w.title());
+				} else {
+					if (sheet.belongings.armor() == null) {
+						localWarning("You need to wear armor to use the crown.");
+						return true;
+					}
+					for (com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.ArmorAbility a
+							: sheet.heroClass.armorAbilities()) names.add(a.name());
+				}
+				GameScene.show(new com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions(
+						item.name(), mask ? "Choose your subclass." : "Choose your armor ability.",
+						names.toArray(new String[0])) {
+					@Override
+					protected void onSelect(int index) {
+						sendItemIntent(ref, action, index, null);
+					}
+				});
+				return true;
+			}
+			if (actionNeedsCell(item, action)) {
+				GameScene.selectCell(new com.shatteredpixel.shatteredpixeldungeon.scenes.CellSelector.Listener() {
+					@Override
+					public void onSelect(Integer cell) {
+						if (cell != null) sendItemIntent(ref, action, cell, null);
+					}
+
+					@Override
+					public String prompt() {
+						return "Choose a target";
+					}
+				});
+				return true;
+			}
+			if (actionNeedsItem(item, action)) {
+				GameScene.selectItem(new com.shatteredpixel.shatteredpixeldungeon.windows.WndBag.ItemSelector() {
+					@Override
+					public String textPrompt() {
+						return "Choose an item";
+					}
+
+					@Override
+					public boolean itemSelectable(Item i) {
+						return i != item;
+					}
+
+					@Override
+					public void onSelect(Item i) {
+						if (i == null) return;
+						String t = itemRefOf(sheet, i);
+						if (t != null) sendItemIntent(ref, action, -1, t);
+					}
+				});
+				return true;
+			}
+			sendItemIntent(ref, action, -1, null);
+			return true;
+		}
+		return true;
+	}
+
+	private static void sendItemIntent(String ref, String action, int cell, String tItem) {
+		if (!active || role != Role.GUEST) return;
+		ref = typedRef(ref);
+		tItem = typedRef(tItem);
+		guestIntentSent = true;
+		netSend("{\"type\":\"intent\",\"order\":\""
+				+ encodeOrder(new Order(ref, action, cell, tItem)) + "\"}");
+	}
+
+	//run 2: "<ref>~<class simple name>" (see resolveItemRef)
+	private static String typedRef(String ref) {
+		if (ref == null) return null;
+		Item it = resolveItemRef(guestSheet(), ref);
+		return it == null ? ref : ref + "~" + it.getClass().getSimpleName();
+	}
+
+	//actions whose vanilla execute opens a cell selector (the guest
+	//picks the cell first; the host feeds it to the selector)
+	private static boolean actionNeedsCell(Item item, String action) {
+		if (Item.AC_THROW.equals(action)) return true;
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.wands.Wand && "ZAP".equals(action)) return true;
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MagesStaff && "ZAP".equals(action)) return true;
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.weapon.SpiritBow && "SHOOT".equals(action)) return true;
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.spells.TargetedSpell && "CAST".equals(action)) return true;
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.artifacts.EtherealChains && "CAST".equals(action)) return true;
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.artifacts.MasterThievesArmband && "STEAL".equals(action)) return true;
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.LiquidMetal && "APPLY".equals(action)) return false;
+		//coop35 (W6): a targeting armor ability (the guest's own sheet)
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.armor.ClassArmor && "ABILITY".equals(action)) {
+			Hero u = uiHero();
+			return u != null && u.armorAbility != null && u.armorAbility.targetingPrompt() != null;
+		}
+		return false;
+	}
+
+	//actions whose vanilla execute opens an item selector
+	private static boolean actionNeedsItem(Item item, String action) {
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.scrolls.InventoryScroll && Scroll.AC_READ.equals(action)) return true;
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.stones.InventoryStone && "USE".equals(action)) return true;
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.spells.InventorySpell && "CAST".equals(action)) return true;
+		return false;
+	}
+
+	//items/actions that stay blocked in sessions: effects inseparable
+	//from a hero-global or time-bending system (see the coop35 report's
+	//decisions list). null = allowed.
+	private static String sessionItemRefusal(Item item, String action) {
+		return sessionItemRefusal(item, action, role == Role.GUEST, uiHero());
+	}
+
+	//forAlly: the action is player 2's (the guest composing it, or the
+	//host re-checking his intent); u: the acting character's Hero
+	private static String sessionItemRefusal(Item item, String action, boolean forAlly, Hero u) {
+		//time-bending (coop33 rule: blocked for both players)
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.artifacts.TimekeepersHourglass) {
+			return "Time-bending items aren't available in online play.";
+		}
+		//the alchemy pot is blocked for both players (coop34); the
+		//toolkit and the energize/brew paths ride on it
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.artifacts.AlchemistsToolkit) {
+			return "Alchemy isn't available in online play yet.";
+		}
+		//coop35 (W6): armor abilities run through the routed item path
+		//(metered). Blocked: the Warp Beacon (its return crosses floors,
+		//which the party floor sync can't follow) for both players, and
+		//for player 2 the summoning abilities whose summons follow and
+		//obey Dungeon.hero (shadow clone, spirit hawk, power of many)
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.armor.ClassArmor && "ABILITY".equals(action)) {
+			Object ab = u == null ? null : u.armorAbility;
+			if (ab instanceof com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.mage.WarpBeacon) {
+				return "That ability isn't available in online play.";
+			}
+			if (forAlly && (ab instanceof com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.rogue.ShadowClone
+					|| ab instanceof com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.huntress.SpiritHawk
+					|| ab instanceof com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.cleric.PowerOfMany)) {
+				return "That ability isn't available to Player 2 yet.";
+			}
+		}
+		//run 3: the Dried Rose's ghost follows, obeys and is sustained by
+		//Dungeon.hero (its rose must be in the HERO's belongings and
+		//equipped, GhostHero reads Dungeon.hero for stats and leash): for
+		//player 2 it would fade at once or serve player 1. Blocked for him,
+		//like his summoning armor abilities
+		if (forAlly && item instanceof com.shatteredpixel.shatteredpixeldungeon.items.artifacts.DriedRose
+				&& com.shatteredpixel.shatteredpixeldungeon.items.artifacts.DriedRose.AC_SUMMON.equals(action)) {
+			return "That item isn't available to Player 2 yet.";
+		}
+		//level-teleport items move the whole party through a hero-only
+		//scene transition that the co-op floor sync doesn't handle
+		if (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.spells.BeaconOfReturning
+				|| item instanceof com.shatteredpixel.shatteredpixeldungeon.items.LostBackpack) {
+			if (forAlly) return "That item isn't available to Player 2 yet.";
+		}
+		return null;
+	}
+
+	//coop35: the armor-appearance refresh vanilla does with a
+	//(HeroSprite) cast, safe for player 2's PlayerAllySprite
+	public static void updateArmorSprite(CharSprite s) {
+		if (s instanceof HeroSprite) {
+			((HeroSprite) s).updateArmor();
+		} else if (s instanceof PlayerAllySprite) {
+			((PlayerAllySprite) s).refreshAppearance();
+		}
+	}
+
+	//***
+	// coop35 (W1): player 2's inventory on the guest's screen
+	//***
+
+	//guest: the sheet the host last sent in a delta ("allySheet"), or
+	//null to use the snapshot's (the guest ally's own restored sheet)
+	private static volatile CoopAllyHero guestSheetOverride = null;
+
+	//guest: player 2's sheet as last synced from the host; null off the
+	//guest or with no player 2 on the floor
+	public static CoopAllyHero guestSheet() {
+		if (role != Role.GUEST) return null;
+		CoopAllyHero o = guestSheetOverride;
+		if (o != null) return o;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		return ally == null ? null : ally.sheet();
+	}
+
+	//whose inventory the local inventory UI shows (bag window, inventory
+	//pane, quickslot validity, equipped display, item windows): player
+	//2's sheet on the co-op guest, the hero everywhere else (offline and
+	//the host: unchanged)
+	public static Hero uiHero() {
+		if (puppetMode && role == Role.GUEST) {
+			CoopAllyHero s = guestSheet();
+			if (s != null) return s;
+		}
+		return Dungeon.hero;
+	}
+
+	//run 3: the character on the map whose live HP/shield/buffs the local
+	//hero window shows: player 2's body on the co-op guest (his display
+	//sheet is unbound and carries no live HP or buffs), the hero elsewhere
+	public static Char uiBody() {
+		if (puppetMode && role == Role.GUEST) {
+			PlayerAlly ally = PlayerAlly.findAlly();
+			if (ally != null) return ally;
+		}
+		return Dungeon.hero;
+	}
+
+	//run 3 (REMAINING item 6): player 1 as seen on the guest's screen: the
+	//puppet hero carries his live level, exp and HP from the host's
+	//heroState deltas. Shown when the guest examines player 1.
+	public static com.shatteredpixel.shatteredpixeldungeon.ui.Window partnerInfoWindow() {
+		Hero p1 = Dungeon.hero;
+		StringBuilder sb = new StringBuilder();
+		sb.append(com.shatteredpixel.shatteredpixeldungeon.messages.Messages.titleCase(p1.className()));
+		sb.append(", level ").append(p1.lvl);
+		sb.append("\n\nHealth: ").append(p1.HP).append('/').append(p1.HT);
+		sb.append("\nExperience: ").append(p1.exp).append('/').append(p1.maxExp());
+		return new com.shatteredpixel.shatteredpixeldungeon.windows.WndTitledMessage(
+				HeroSprite.avatar(p1), playerName(false) + " (level " + p1.lvl + ")", sb.toString());
+	}
+
+	//guest, render thread: the toolbar's quickslots are player 2's own
+	//bar (the guest never simulates, so Dungeon.quickslot has no other
+	//reader there)
+	private static void guestAdoptSheet(CoopAllyHero sheet) {
+		if (role != Role.GUEST || sheet == null) return;
+		Dungeon.quickslot = sheet.quickslot;
+		if (ShatteredPixelDungeon.scene() instanceof GameScene) {
+			QuickSlotButton.refresh();
+			com.shatteredpixel.shatteredpixeldungeon.ui.InventoryPane.refresh();
+			com.shatteredpixel.shatteredpixeldungeon.ui.Toolbar.updateLayout();
+			//run 4: the Champion swap button draws his synced weapons
+			if (com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.action instanceof GuestAllyAction) {
+				com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.refresh();
+			}
+		}
+	}
+
+	//player 2's quickslot bar as item refs (itemRefOf), "" per empty
+	//slot. Stored beside his sheet instead of swapping Dungeon.quickslot
+	//during the store, which ran off-thread for snapshots (a visible
+	//global swap under the render thread)
+	public static String[] allyQuickslotRefs(CoopAllyHero sheet) {
+		String[] refs = new String[QuickSlot.SIZE];
+		for (int s = 0; s < QuickSlot.SIZE; s++) {
+			Item it = sheet.quickslot.isPlaceholder(s) ? null : sheet.quickslot.getItem(s);
+			String r = it == null ? null : itemRefOf(sheet, it);
+			refs[s] = r == null ? "" : r;
+		}
+		return refs;
+	}
+
+	public static void applyAllyQuickslotRefs(CoopAllyHero sheet, String[] refs) {
+		sheet.quickslot.reset();
+		if (refs == null) return;
+		for (int s = 0; s < Math.min(refs.length, QuickSlot.SIZE); s++) {
+			if (refs[s] == null || refs[s].isEmpty()) continue;
+			Item it = resolveItemRef(sheet, refs[s]);
+			if (it != null) sheet.quickslot.setSlot(s, it);
+		}
+	}
+
+	private static final String SHEET_QS = "coop_qs";
+	//run 4: the tiers his Potion of Divine Inspiration boosted. The tracker
+	//buff lives on his body, which the guest's unbound display sheet
+	//doesn't carry, so its star count undercounted a boosted tier
+	private static final String SHEET_BOOST = "coop_boost";
+
+	private static boolean[] allyBoostedTiers(PlayerAlly ally) {
+		boolean[] out = new boolean[Talent.MAX_TALENT_TIERS + 1];
+		com.shatteredpixel.shatteredpixeldungeon.items.potions.exotic.PotionOfDivineInspiration.DivineInspirationTracker t =
+				ally.buff(com.shatteredpixel.shatteredpixeldungeon.items.potions.exotic.PotionOfDivineInspiration.DivineInspirationTracker.class);
+		if (t != null) {
+			for (int i = 1; i <= Talent.MAX_TALENT_TIERS; i++) out[i] = t.isBoosted(i);
+		}
+		return out;
+	}
+
+	//host, delta thread: a cheap change signature for player 2's sheet
+	//(level, exp, HT, STR, class/subclass, talent points, every item's
+	//class/quantity/level/status/ID state, equipped slots, quickslots)
+	private static String allySheetSignature() {
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally == null) return "";
+		CoopAllyHero sh = ally.sheet();
+		StringBuilder sb = new StringBuilder();
+		sb.append(sh.lvl).append('|').append(sh.exp).append('|').append(sh.HT).append('|')
+				.append(sh.STR).append('|').append(sh.heroClass).append('|').append(sh.subClass)
+				.append('|').append(sh.armorAbility == null ? "" : sh.armorAbility.getClass().getSimpleName())
+				.append('|').append(sh.talents.toString());
+		for (Item it : sh.belongings) {
+			sb.append('|').append(it.getClass().getSimpleName()).append(',').append(it.quantity())
+					.append(',').append(it.level()).append(',').append(it.status())
+					.append(',').append(it.isIdentified()).append(',').append(it.cursedKnown)
+					.append(',').append(it.isEquipped(sh));
+		}
+		sb.append("|Q");
+		for (String r : allyQuickslotRefs(sh)) sb.append(r).append(',');
+		sb.append("|B");
+		for (boolean x : allyBoostedTiers(ally)) sb.append(x ? '1' : '0');
+		return sb.toString();
+	}
+
+	//host, delta thread: player 2's whole sheet (the save format) plus
+	//his quickslot refs, base64. Built off-thread like snapshotFloor
+	//(a racing failure returns null and the next pass retries)
+	private static String buildAllySheet() {
+		try {
+			PlayerAlly ally = PlayerAlly.findAlly();
+			if (ally == null) return null;
+			Bundle b = new Bundle();
+			ally.sheet().storeInBundle(b);
+			b.put(SHEET_QS, allyQuickslotRefs(ally.sheet()));
+			b.put(SHEET_BOOST, allyBoostedTiers(ally));
+			ByteArrayOutputStream out = new ByteArrayOutputStream();
+			Bundle.write(b, out);
+			return Base64.getEncoder().encodeToString(out.toByteArray());
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
+	//guest, render thread: a fresh display sheet from the host's data
+	private static void applyAllySheet(String data) {
+		if (role != Role.GUEST || data == null || data.isEmpty()) return;
+		try {
+			Bundle b = Bundle.read(new java.io.ByteArrayInputStream(Base64.getDecoder().decode(data)));
+			CoopAllyHero sh = new CoopAllyHero();
+			sh.restoreFromBundle(b);
+			applyAllyQuickslotRefs(sh, b.contains(SHEET_QS) ? b.getStringArray(SHEET_QS) : null);
+			if (b.contains(SHEET_BOOST)) sh.coopSetGuestBoost(b.getBooleanArray(SHEET_BOOST));
+			guestSheetOverride = sh;
+			guestAdoptSheet(sh);
+		} catch (Exception e) {
+			//a bad payload: keep the last good sheet; the next change resends
+		}
+	}
+
+	//***
+	// coop35 run 3: player 2's talent points
+	//***
+
+	private static com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent parseTalent(String name) {
+		if (name == null) return null;
+		try {
+			return com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent.valueOf(name);
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
+	}
+
+	//which tier of the sheet's talents holds t (1-based), or 0
+	private static int talentTier(Hero sheet, com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent t) {
+		for (int i = 0; i < sheet.talents.size(); i++) {
+			if (sheet.talents.get(i).containsKey(t)) return i + 1;
+		}
+		return 0;
+	}
+
+	//vanilla's TalentButton precondition for an upgrade, on any sheet
+	private static boolean talentUpgradable(Hero sheet, com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent t) {
+		int tier = talentTier(sheet, t);
+		return tier > 0 && sheet.talentPointsAvailable(tier) > 0 && sheet.pointsInTalent(t) < t.maxPoints();
+	}
+
+	//guest, render thread (TalentButton.upgradeTalent): player 2 spends a
+	//point. The guest never simulates, so the upgrade is an intent the host
+	//executes on his real sheet (Talent.onTalentUpgraded's side effects
+	//included). The guest's display sheet takes the point at once (the
+	//count only, no side effects) so the talent window and its "spend all"
+	//loop see it immediately; the host's next allySheet delta replaces the
+	//display sheet with the authoritative one (and re-sends it when the
+	//host refused, so a refused point never sticks on the guest). Returns
+	//false when the point can't be spent (nothing changed).
+	public static boolean guestUpgradeTalent(com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent t) {
+		if (!active || role != Role.GUEST || t == null) return false;
+		CoopAllyHero sheet = guestSheet();
+		if (sheet == null || !talentUpgradable(sheet, t)) return false;
+		//(no local downed refusal: TalentsPane's "spend all" loop relies on
+		//a true result whenever the point is available on this sheet. The
+		//host refuses a downed player 2 and re-sends the true sheet.)
+		for (java.util.LinkedHashMap<com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent, Integer> tier : sheet.talents) {
+			if (tier.containsKey(t)) tier.put(t, tier.get(t) + 1);
+		}
+		netSend("{\"type\":\"talent\",\"talent\":\"" + t.name() + "\"}");
+		return true;
+	}
+
+	//host, render thread: apply one of player 2's talent upgrades. Vanilla
+	//upgrades a talent on the render thread while the actor thread is
+	//parked (the hero is ready). The co-op equivalent: only while the actor
+	//thread is idle (waiting: GameScene.actorThreadIdle), which on the render
+	//thread holds for this whole call (only the render loop wakes it), so no
+	//actor runs against the swap. Otherwise retried next frame. Zero time:
+	//no order, no slot, no clock touched, exactly as vanilla charges none.
+	//Runs inside asAlly, so Talent.onTalentUpgraded's Dungeon.hero reads
+	//(Thief's Intuition, Light Cloak, Light Reading, Unencumbered Spirit's
+	//items, Spirit Form's HT) resolve to player 2's own sheet.
+	private static final int TALENT_RETRY_FRAMES = 600;
+
+	private static void hostApplyAllyTalent(com.shatteredpixel.shatteredpixeldungeon.actors.hero.Talent t, int tries) {
+		if (!active || role != Role.HOST) return;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally == null || !ally.isAlive() || ally.isDowned()) {
+			GLog.w(playerName(true) + "'s talent point couldn't be spent right now.");
+			shadowAllySheet = null;
+			wakeDeltaThread();
+			return;
+		}
+		if (!GameScene.actorThreadIdle() || allySwapActive()) {
+			if (tries < TALENT_RETRY_FRAMES) {
+				postToRender(() -> hostApplyAllyTalent(t, tries + 1));
+			} else {
+				GLog.w(playerName(true) + "'s talent point couldn't be spent right now.");
+				shadowAllySheet = null;
+				wakeDeltaThread();
+			}
+			return;
+		}
+		CoopAllyHero sheet = ally.sheet();
+		if (!talentUpgradable(sheet, t)) {
+			//a stale or duplicate intent: resend the truth to the guest
+			shadowAllySheet = null;
+			wakeDeltaThread();
+			return;
+		}
+		try {
+			asAlly(ally, () -> sheet.upgradeTalent(t));
+			GLog.i(playerName(true) + " learned "
+					+ com.shatteredpixel.shatteredpixeldungeon.messages.Messages.titleCase(t.title()) + ".");
+		} catch (RuntimeException e) {
+			GLog.w(playerName(true) + "'s talent upgrade failed.");
+		}
+		//always resend: the guest's display copy took the point optimistically
+		shadowAllySheet = null;
+		wakeDeltaThread();
+	}
+
+	//Item.execute's backstop (blockItemUse): open inside a routed action
+	public static boolean itemActionOpen() {
+		return active && (itemActionDepth > 0 || allySwapDepth > 0);
+	}
+
+	//pre-supplied targets for player 2's action (set only around the
+	//synchronous execute in runAllyItemAction)
+	private static boolean presetActive = false;
+	private static int presetCell = -1;
+	private static Item presetItem = null;
+	//coop35 (W6): a composed choice (see suppressAllyWindow) and the item
+	//whose action is running
+	private static int presetChoice = -1;
+	private static Item presetActionItem = null;
+
+	//GameScene.selectCell: during player 2's action, never show a
+	//selector on the host's screen: feed the guest's chosen cell (or
+	//cancel when none was composed). Returns true when handled.
+	public static boolean presuppliedCell(com.shatteredpixel.shatteredpixeldungeon.scenes.CellSelector.Listener listener) {
+		if (!active || allySwapDepth == 0 || listener == null) return false;
+		if (presetActive && presetCell >= 0) {
+			int c = presetCell;
+			presetCell = -1; //one selector per composed target
+			listener.onSelect(c);
+		} else {
+			listener.onSelect(null);
+		}
+		return true;
+	}
+
+	public static boolean presuppliedItem(com.shatteredpixel.shatteredpixeldungeon.windows.WndBag.ItemSelector selector) {
+		if (!active || allySwapDepth == 0 || selector == null) return false;
+		Item it = presetActive ? presetItem : null;
+		presetItem = null;
+		if (it != null && selector.itemSelectable(it)) {
+			selector.onSelect(it);
+		} else {
+			selector.onSelect(null);
+		}
+		return true;
+	}
+
+	//GameScene.show: a window opened by player 2's action (a confirm
+	//prompt, an info window) would appear on the HOST's screen and wait
+	//on player 1. Suppressed: the action proceeds as if dismissed.
+	public static boolean suppressAllyWindow() {
+		return suppressAllyWindow(null);
+	}
+
+	//coop35 (W6, run 2): the windows player 2 CAN answer. A choice the
+	//guest composed before sending (presetChoice: his subclass for the
+	//Tengu mask, his armor ability for the King's crown) is applied here,
+	//inside the swap, exactly as the window's button would have. Every
+	//other window opened by his action is suppressed with a notice (no
+	//silent no-op): a guest window mechanism for confirm prompts and
+	//item-choice windows is REMAINING in the report.
+	public static boolean suppressAllyWindow(com.watabou.noosa.Group wnd) {
+		if (!(active && allySwapDepth > 0)) return false;
+		//run 3: never shown here, so it must not keep the host's keys
+		if (wnd instanceof com.shatteredpixel.shatteredpixeldungeon.ui.Window) {
+			((com.shatteredpixel.shatteredpixeldungeon.ui.Window) wnd).coopDetachInput();
+		}
+		Hero user = Dungeon.hero;
+		Item it = presetActive ? presetActionItem : null;
+		int choice = presetActive ? presetChoice : -1;
+		if (choice >= 0 && it instanceof com.shatteredpixel.shatteredpixeldungeon.items.TengusMask
+				&& wnd instanceof com.shatteredpixel.shatteredpixeldungeon.windows.WndChooseSubclass) {
+			presetChoice = -1;
+			HeroSubClass[] ways = user.heroClass.subClasses();
+			if (choice < ways.length) {
+				((com.shatteredpixel.shatteredpixeldungeon.items.TengusMask) it).choose(ways[choice]);
+			}
+			return true;
+		}
+		if (choice >= 0 && it instanceof com.shatteredpixel.shatteredpixeldungeon.items.KingsCrown
+				&& wnd instanceof com.shatteredpixel.shatteredpixeldungeon.windows.WndChooseAbility) {
+			presetChoice = -1;
+			com.shatteredpixel.shatteredpixeldungeon.actors.hero.abilities.ArmorAbility[] abs = user.heroClass.armorAbilities();
+			if (choice < abs.length && user.belongings.armor() != null) {
+				((com.shatteredpixel.shatteredpixeldungeon.items.KingsCrown) it).upgradeArmor(user, user.belongings.armor(), abs[choice]);
+			}
+			return true;
+		}
+		//run 3: option and upgrade-confirm windows are relayed to the guest
+		//(the guest window mechanism); player 2 stays parked, his action in
+		//flight, until the guest answers (applyAllyWindowAnswer)
+		if (role == Role.HOST && pendingAllyWnd == null && relayAllyWindow(wnd)) {
+			return true;
+		}
+		//run 4: an info-only window (Divination's list): shown on the guest,
+		//one-way; player 2 is not parked for it (his action continues and
+		//charges/releases as usual)
+		if (role == Role.HOST && wnd instanceof CoopRelayWindow.Info) {
+			CoopRelayWindow.Info info = (CoopRelayWindow.Info) wnd;
+			String t = info.coopTitle();
+			String m = info.coopMessage();
+			String data = (t == null ? "" : t) + WND_SEP + (m == null ? "" : m);
+			netSend("{\"type\":\"allyInfo\",\"data\":\""
+					+ Base64.getEncoder().encodeToString(data.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+					+ "\"}");
+			return true;
+		}
+		GLog.w(playerName(true) + ": that needs a choice window, which isn't available to Player 2 yet.");
+		return true;
+	}
+
+	//***
+	// coop35 run 3: the guest window mechanism (choice/confirm windows
+	// opened by player 2's item actions)
+	//***
+
+	//host: the relayed window awaiting the guest's answer, and its id
+	private static volatile Object pendingAllyWnd = null;
+	private static int pendingAllyWndId = 0;
+	private static final char WND_SEP = '\u0001';
+
+	//host, render thread, inside the swap: relay a WndOptions (title,
+	//message, options, which are enabled) or a WndUpgrade (as an
+	//upgrade/back choice) to the guest. false = not a relayable window
+	private static boolean relayAllyWindow(com.watabou.noosa.Group wnd) {
+		String title;
+		String msg;
+		String[] opts;
+		boolean[] en;
+		if (wnd instanceof com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions) {
+			com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions w =
+					(com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions) wnd;
+			title = w.coopTitle();
+			msg = w.coopMessage();
+			opts = w.coopOptions();
+			en = new boolean[opts.length];
+			for (int i = 0; i < opts.length; i++) en[i] = w.coopEnabled(i);
+		} else if (wnd instanceof CoopRelayWindow) {
+			//run 4: the custom choice windows (augmentation, intuition,
+			//metamorphosis choose/replace, alchemize)
+			CoopRelayWindow w = (CoopRelayWindow) wnd;
+			title = w.coopTitle();
+			msg = w.coopMessage();
+			opts = w.coopOptions();
+			if (opts == null) return false;
+			en = new boolean[opts.length];
+			for (int i = 0; i < opts.length; i++) en[i] = w.coopEnabled(i);
+		} else if (wnd instanceof com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade) {
+			com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade w =
+					(com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade) wnd;
+			title = com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(
+					com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade.class, "title");
+			msg = "Upgrade your " + w.coopItemName() + "?";
+			opts = new String[]{
+					com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(
+							com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade.class, "upgrade"),
+					com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(
+							com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade.class, "back")};
+			en = new boolean[]{true, true};
+		} else {
+			return false;
+		}
+		if (opts.length == 0) return false;
+		StringBuilder sb = new StringBuilder();
+		sb.append(title == null ? "" : title).append(WND_SEP).append(msg == null ? "" : msg);
+		for (String o : opts) sb.append(WND_SEP).append(o == null ? "" : o);
+		StringBuilder e = new StringBuilder();
+		for (boolean b : en) e.append(b ? '1' : '0');
+		pendingAllyWnd = wnd;
+		int id = ++pendingAllyWndId;
+		netSend("{\"type\":\"allyWnd\",\"id\":\"" + id + "\",\"data\":\""
+				+ Base64.getEncoder().encodeToString(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8))
+				+ "\",\"en\":\"" + e + "\"}");
+		return true;
+	}
+
+	//host: drop a pending relayed window (player 2 released, the action
+	//abandoned, the session reset) and close the guest's copy
+	private static void dropPendingAllyWindow() {
+		if (pendingAllyWnd == null) return;
+		Object w = pendingAllyWnd;
+		pendingAllyWnd = null;
+		if (w instanceof com.shatteredpixel.shatteredpixeldungeon.ui.Window) {
+			((com.shatteredpixel.shatteredpixeldungeon.ui.Window) w).hide();
+		}
+		if (active && role == Role.HOST) netSend("{\"type\":\"allyWndClose\"}");
+	}
+
+	//host, render thread: the guest answered (index, or -1 for back).
+	//Player 2 is still parked with his action in flight (the actor thread
+	//waits on him, as the whole game waits while vanilla's window is
+	//open). The answer runs inside the swap exactly as the window's button
+	//would have; any time it charges lands on his clock and releases him
+	//as usual. A cancel, or a choice that charges nothing, releases him
+	//with nothing charged.
+	private static void applyAllyWindowAnswer(int id, int index) {
+		if (!active || role != Role.HOST) return;
+		Object w = pendingAllyWnd;
+		if (w == null || id != pendingAllyWndId) return;
+		pendingAllyWnd = null;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally == null || !ally.itemInFlight()) {
+			if (w instanceof com.shatteredpixel.shatteredpixeldungeon.ui.Window) {
+				((com.shatteredpixel.shatteredpixeldungeon.ui.Window) w).hide();
+			}
+			return;
+		}
+		CoopAllyHero sheet = ally.sheet();
+		boolean valid = index >= 0;
+		if (valid && w instanceof com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions) {
+			com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions o =
+					(com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions) w;
+			valid = index < o.coopOptions().length && o.coopEnabled(index);
+		}
+		if (valid && w instanceof com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade) {
+			valid = index == 0;
+		}
+		if (valid && w instanceof CoopRelayWindow) {
+			CoopRelayWindow r = (CoopRelayWindow) w;
+			String[] ro = r.coopOptions();
+			valid = ro != null && index < ro.length && r.coopEnabled(index);
+		}
+		if (!valid && w instanceof CoopRelayWindow) {
+			//run 4: a custom window's back runs its own onBackPressed inside
+			//the swap, as the host's back key would have (e.g. the
+			//metamorphosis cancel confirm, itself relayed again; a re-opened
+			//item selector gets nothing composed and ends)
+			runAllyWindowStep(ally, sheet, () ->
+					((com.shatteredpixel.shatteredpixeldungeon.ui.Window) w).onBackPressed());
+			return;
+		}
+		if (valid && w instanceof CoopRelayWindow) {
+			final int ix = index;
+			runAllyWindowStep(ally, sheet, () -> ((CoopRelayWindow) w).coopSelect(ix));
+			return;
+		}
+		if (!valid) {
+			//back / cancel: the window closes, nothing more happens (vanilla's
+			//re-shown selectors would have nothing composed: same result)
+			((com.shatteredpixel.shatteredpixeldungeon.ui.Window) w).hide();
+			if (!sheet.actionCharged() && !sheet.actionAsync()) releaseAllyNow(ally);
+			wakeDeltaThread();
+			return;
+		}
+		sheet.resetActionFlags();
+		presetActive = true;
+		presetCell = -1;
+		presetItem = null;
+		presetChoice = -1;
+		presetActionItem = null;
+		try {
+			asAlly(ally, () -> {
+				itemActionDepth++;
+				try {
+					if (w instanceof com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade) {
+						((com.shatteredpixel.shatteredpixeldungeon.windows.WndUpgrade) w).coopConfirm();
+					} else {
+						com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions o =
+								(com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions) w;
+						o.hide();
+						o.coopSelect(index);
+					}
+				} finally {
+					itemActionDepth--;
+				}
+			});
+		} catch (RuntimeException e) {
+			GLog.w(playerName(true) + "'s item action failed.");
+			sheet.resetActionFlags();
+		} finally {
+			presetActive = false;
+		}
+		//a nested window (e.g. the next upgrade) keeps him parked again
+		if (ally.itemInFlight() && pendingAllyWnd == null
+				&& !sheet.actionCharged() && !sheet.actionAsync()) {
+			releaseAllyNow(ally);
+		}
+		wakeDeltaThread();
+	}
+
+	//run 4: one step of a relayed custom window (its answer or its back),
+	//run exactly like the WndOptions answer above: inside the swap, as a
+	//routed item action, with empty pre-supplied targets; then release
+	//him unless the step charged time, went async, or opened another
+	//relayed window
+	private static void runAllyWindowStep(PlayerAlly ally, CoopAllyHero sheet, Runnable step) {
+		sheet.resetActionFlags();
+		presetActive = true;
+		presetCell = -1;
+		presetItem = null;
+		presetChoice = -1;
+		presetActionItem = null;
+		try {
+			asAlly(ally, () -> {
+				itemActionDepth++;
+				try {
+					step.run();
+				} finally {
+					itemActionDepth--;
+				}
+			});
+		} catch (RuntimeException e) {
+			GLog.w(playerName(true) + "'s item action failed.");
+			sheet.resetActionFlags();
+		} finally {
+			presetActive = false;
+		}
+		if (ally.itemInFlight() && pendingAllyWnd == null
+				&& !sheet.actionCharged() && !sheet.actionAsync()) {
+			releaseAllyNow(ally);
+		}
+		wakeDeltaThread();
+	}
+
+	//run 4, guest: an info-only window from player 2's action (no answer)
+	private static void guestShowAllyInfo(String data) {
+		if (!active || role != Role.GUEST) return;
+		String[] f;
+		try {
+			f = new String(Base64.getDecoder().decode(data), java.nio.charset.StandardCharsets.UTF_8)
+					.split(String.valueOf(WND_SEP), -1);
+		} catch (IllegalArgumentException e) {
+			return;
+		}
+		if (f.length < 2) return;
+		String text = f[0].isEmpty() ? f[1] : f[0] + "\n\n" + f[1];
+		GameScene.show(new com.shatteredpixel.shatteredpixeldungeon.windows.WndMessage(text));
+	}
+
+	//guest: the relayed window currently shown, and its id
+	private static com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions guestAllyWnd = null;
+	private static String guestAllyWndId = null;
+
+	private static void guestShowAllyWindow(String id, String data, String en) {
+		if (!active || role != Role.GUEST) return;
+		String[] f;
+		try {
+			f = new String(Base64.getDecoder().decode(data), java.nio.charset.StandardCharsets.UTF_8)
+					.split(String.valueOf(WND_SEP), -1);
+		} catch (IllegalArgumentException e) {
+			return;
+		}
+		if (f.length < 3) return;
+		final String[] opts = Arrays.copyOfRange(f, 2, f.length);
+		final String enabled = en == null ? "" : en;
+		guestCloseAllyWindow();
+		final boolean[] answered = {false};
+		guestAllyWndId = id;
+		guestAllyWnd = new com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions(
+				f[0].isEmpty() ? null : f[0], f[1], opts) {
+			@Override
+			protected boolean enabled(int index) {
+				return index >= enabled.length() || enabled.charAt(index) == '1';
+			}
+
+			@Override
+			protected void onSelect(int index) {
+				if (answered[0]) return;
+				answered[0] = true;
+				guestAllyWnd = null;
+				netSend("{\"type\":\"allyWndAnswer\",\"id\":\"" + id + "\",\"index\":\"" + index + "\"}");
+			}
+
+			@Override
+			public void onBackPressed() {
+				super.onBackPressed();
+				if (answered[0]) return;
+				answered[0] = true;
+				guestAllyWnd = null;
+				netSend("{\"type\":\"allyWndAnswer\",\"id\":\"" + id + "\",\"index\":\"-1\"}");
+			}
+		};
+		GameScene.show(guestAllyWnd);
+	}
+
+	private static void guestCloseAllyWindow() {
+		com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions w = guestAllyWnd;
+		guestAllyWnd = null;
+		guestAllyWndId = null;
+		if (w != null && w.parent != null) w.hide();
+	}
+
+	//guest: actions whose vanilla execute opens a fixed choice window;
+	//the guest picks first and the index travels as the order's tCell
+	private static boolean actionNeedsChoice(Item item, String action) {
+		return (item instanceof com.shatteredpixel.shatteredpixeldungeon.items.TengusMask
+				|| item instanceof com.shatteredpixel.shatteredpixeldungeon.items.KingsCrown)
+				&& "WEAR".equals(action);
+	}
+
+	//***
+	// coop35 run 3: player 2's ActionIndicator abilities (Berserk,
+	// Momentum free-run, Preparation, the Champion's weapon swap)
+	//***
+
+	//the pseudo item ref an indicator-ability order carries ("A"; real
+	//refs start with 'e' or 'b'). The order's action is the kind code
+	//(indicatorKind), its tCell Preparation's composed target cell.
+	private static final String INDICATOR_REF = "A";
+
+	//host: player 2's current indicator action, as vanilla's buffs would
+	//have put it on his own button (ActionIndicator.setAction routes his
+	//hero-target buffs' calls here instead of onto player 1's button)
+	private static volatile com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.Action hostAllyAction = null;
+
+	public static void noteAllyAction(com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.Action a) {
+		if (!active || role != Role.HOST) return;
+		if (hostAllyAction == a) return;
+		hostAllyAction = a;
+		wakeDeltaThread();
+	}
+
+	public static void clearAllyAction(com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.Action a) {
+		if (a != null && hostAllyAction == a) {
+			hostAllyAction = null;
+			wakeDeltaThread();
+		}
+	}
+
+	//the four fitted indicator abilities (the same set ActionIndicator's
+	//host click fits for player 1, coop33 W10); null = not fitted
+	private static String indicatorKind(Object a) {
+		if (a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Berserk) return "BERSERK";
+		if (a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Momentum) return "MOMENTUM";
+		if (a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation) return "PREP";
+		if (a instanceof com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger) return "CHAMP";
+		return null;
+	}
+
+	//host: the recorded action if it is still live (its buff still on
+	//player 2's body, he is alive and not downed), else null
+	private static com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.Action liveAllyAction() {
+		com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.Action a = hostAllyAction;
+		if (a == null || indicatorKind(a) == null) return null;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally == null || !ally.isAlive() || ally.isDowned()) return null;
+		if (a instanceof Buff && !ally.buffs().contains(a)) return null;
+		if (a instanceof com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger
+				&& ally.sheet().subClass != HeroSubClass.CHAMPION) return null;
+		return a;
+	}
+
+	//host, delta thread: "kind|icon|color|meter|name", or "" for no action.
+	//run 4: meter = the text vanilla's secondary visual draws (rage %,
+	//momentum stacks, preparation turns; empty for the Champion swap, whose
+	//guest visuals come from his synced sheet's weapons)
+	private static String allyActionDescriptor() {
+		try {
+			com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.Action a = liveAllyAction();
+			if (a == null) return "";
+			String name = a.actionName();
+			name = name == null ? "" : name.replace("\"", "").replace("\\", "").replace("|", "");
+			String meter = "";
+			if (a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Berserk) {
+				meter = ((com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Berserk) a).coopMeterText();
+			} else if (a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Momentum) {
+				meter = ((com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Momentum) a).coopMeterText();
+			} else if (a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation) {
+				meter = ((com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation) a).coopMeterText();
+			}
+			meter = meter == null ? "" : meter.replace("|", "").replace("\"", "").replace("\\", "");
+			return indicatorKind(a) + "|" + a.actionIcon() + "|" + a.indicatorColor() + "|" + meter + "|" + name;
+		} catch (RuntimeException e) {
+			//a racing read: the next pass retries
+			return shadowAllyAct == null ? "" : shadowAllyAct;
+		}
+	}
+
+	//guest: the button the guest's ActionIndicator shows for player 2's
+	//own ability. Display only: its click sends the intent; the host runs
+	//the real buff's doAction for him
+	public static class GuestAllyAction implements com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.Action {
+		final String kind;
+		final int icon;
+		final int color;
+		final String name;
+		//run 4: the meter text (rage %, stacks, turns), "" for none
+		final String meter;
+
+		GuestAllyAction(String kind, int icon, int color, String meter, String name) {
+			this.kind = kind;
+			this.icon = icon;
+			this.color = color;
+			this.meter = meter == null ? "" : meter;
+			this.name = name;
+		}
+
+		//run 4: vanilla's visuals, rebuilt from synced state: the meter as
+		//the buffs draw it; the Champion swap's two weapons from his synced
+		//sheet (MeleeWeapon.Charger's primary/secondary visuals)
+		@Override
+		public com.watabou.noosa.Visual primaryVisual() {
+			Hero s = "CHAMP".equals(kind) ? guestSheet() : null;
+			if (s == null) return new com.shatteredpixel.shatteredpixeldungeon.ui.HeroIcon(this);
+			com.watabou.noosa.Image ico = s.belongings.weapon == null
+					? new com.shatteredpixel.shatteredpixeldungeon.ui.HeroIcon(this)
+					: new com.shatteredpixel.shatteredpixeldungeon.sprites.ItemSprite(s.belongings.weapon);
+			ico.width += 4;
+			return ico;
+		}
+
+		@Override
+		public com.watabou.noosa.Visual secondaryVisual() {
+			if ("CHAMP".equals(kind)) {
+				Hero s = guestSheet();
+				if (s == null) return null;
+				com.watabou.noosa.Image ico = s.belongings.secondWep == null
+						? new com.shatteredpixel.shatteredpixeldungeon.ui.HeroIcon(this)
+						: new com.shatteredpixel.shatteredpixeldungeon.sprites.ItemSprite(s.belongings.secondWep);
+				ico.scale.set(com.shatteredpixel.shatteredpixeldungeon.scenes.PixelScene.align(0.51f));
+				ico.brightness(0.6f);
+				return ico;
+			}
+			if (meter.isEmpty()) return null;
+			com.watabou.noosa.BitmapText txt = new com.watabou.noosa.BitmapText(
+					com.shatteredpixel.shatteredpixeldungeon.scenes.PixelScene.pixelFont);
+			txt.text(meter);
+			txt.hardlight(com.shatteredpixel.shatteredpixeldungeon.sprites.CharSprite.POSITIVE);
+			txt.measure();
+			return txt;
+		}
+
+		@Override
+		public String actionName() {
+			return name;
+		}
+
+		@Override
+		public int actionIcon() {
+			return icon;
+		}
+
+		@Override
+		public int indicatorColor() {
+			return color;
+		}
+
+		@Override
+		public void doAction() {
+			guestUseAllyAction(this);
+		}
+	}
+
+	//guest, render thread (delta)
+	private static void applyAllyAction(String data) {
+		if (role != Role.GUEST) return;
+		if (data.isEmpty()) {
+			com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.Action cur =
+					com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.action;
+			if (cur instanceof GuestAllyAction) {
+				com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.clearAction(cur);
+			}
+			return;
+		}
+		//run 4: "kind|icon|color|meter|name" (name last: it is sanitized)
+		String[] f = data.split("\\|", 5);
+		if (f.length != 5) return;
+		try {
+			com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.setAction(
+					new GuestAllyAction(f[0], Integer.parseInt(f[1]), Integer.parseInt(f[2]), f[3], f[4]));
+		} catch (NumberFormatException e) {
+			//malformed: ignore
+		}
+	}
+
+	//guest, render thread: the button was clicked. Preparation's target is
+	//composed here (the host feeds no selector for it); the rest have none
+	private static void guestUseAllyAction(GuestAllyAction a) {
+		if (!active || role != Role.GUEST) return;
+		if (localDowned()) {
+			localWarning("You are down. Your partner can revive you.");
+			return;
+		}
+		if ("PREP".equals(a.kind)) {
+			GameScene.selectCell(new com.shatteredpixel.shatteredpixeldungeon.scenes.CellSelector.Listener() {
+				@Override
+				public void onSelect(Integer cell) {
+					if (cell != null) sendAllyActionIntent(a.kind, cell);
+				}
+
+				@Override
+				public String prompt() {
+					return "Choose a target to assassinate";
+				}
+			});
+			return;
+		}
+		sendAllyActionIntent(a.kind, -1);
+	}
+
+	private static void sendAllyActionIntent(String kind, int cell) {
+		if (!active || role != Role.GUEST) return;
+		guestIntentSent = true;
+		netSend("{\"type\":\"intent\",\"order\":\""
+				+ encodeOrder(new Order(INDICATOR_REF, kind, cell, null)) + "\"}");
+	}
+
+	//host, render thread: run one consumed indicator-ability order for
+	//player 2, in the ITEM order's shape (he is parked with itemInFlight,
+	//the metronome counts it as in flight; zero-time abilities release him
+	//with nothing charged, exactly as the hero's W10 activation of the same
+	//ability charges nothing). Runs the REAL buff's doAction inside asAlly,
+	//so its Dungeon.hero reads (the Champion's belongings and subclass) are
+	//his sheet. Preparation is player 2-specific (runAllyPreparation).
+	private static void runAllyIndicatorAction(PlayerAlly ally, Order o) {
+		CoopAllyHero sheet = ally.sheet();
+		com.shatteredpixel.shatteredpixeldungeon.ui.ActionIndicator.Action a = liveAllyAction();
+		if (!ally.isAlive() || a == null || !o.action.equals(indicatorKind(a))) {
+			GLog.w(playerName(true) + "'s ability isn't ready.");
+			releaseAllyNow(ally);
+			wakeDeltaThread();
+			return;
+		}
+		sheet.resetActionFlags();
+		if (a instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation) {
+			runAllyPreparation(ally, (com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation) a, o.tCell);
+			wakeDeltaThread();
+			return;
+		}
+		try {
+			asAlly(ally, () -> {
+				itemActionDepth++;
+				try {
+					a.doAction();
+				} finally {
+					itemActionDepth--;
+				}
+			});
+		} catch (RuntimeException e) {
+			GLog.w(playerName(true) + "'s ability failed.");
+			sheet.resetActionFlags();
+		}
+		if (ally.itemInFlight() && !sheet.actionCharged() && !sheet.actionAsync()) {
+			releaseAllyNow(ally);
+		}
+		wakeDeltaThread();
+	}
+
+	//Preparation.attack's listener for player 2: vanilla's checks and
+	//blink with his BODY as the mover and HIS field of view, then his
+	//attack order (vanilla: curAction = Attack + next(); the sheet never
+	//acts, so the order goes to the body, which attacks on release, the
+	//attack charging its own attack time as vanilla's does). The blink
+	//itself is free, as in vanilla. Render thread, actor thread parked on
+	//him (itemInFlight), so the reads and the move race nothing.
+	private static void runAllyPreparation(PlayerAlly ally,
+			com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation prep, int cell) {
+		CoopAllyHero sheet = ally.sheet();
+		sheet.syncFromBody();
+		Level level = Dungeon.level;
+		Char enemy = (cell >= 0 && level != null && cell < level.length()) ? Actor.findChar(cell) : null;
+		boolean[] fov = ally.fieldOfView;
+		if (enemy == null || ally.isCharmedBy(enemy)
+				|| enemy instanceof com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.NPC
+				|| enemy.alignment != Char.Alignment.ENEMY
+				|| fov == null || cell >= fov.length || !fov[cell]
+				|| enemy == ally || enemy == realHero()) {
+			GLog.w(attributed(true, com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(
+					com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation.class, "no_target")));
+			releaseAllyNow(ally);
+			return;
+		}
+		if (!sheet.canAttack(enemy)) {
+			int lvlIdx = Math.max(0, Math.min(prep.attackLevel() - 1,
+					com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation.AttackLevel.values().length - 1));
+			int blink = com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation.AttackLevel.values()[lvlIdx].blinkDistance();
+			PathFinder.buildDistanceMap(ally.pos,
+					com.watabou.utils.BArray.or(level.passable, level.avoid, null), blink);
+			int dest = -1;
+			for (int i : PathFinder.NEIGHBOURS8) {
+				int c = cell + i;
+				if (c < 0 || c >= level.length()) continue;
+				if (Actor.findChar(c) != null) continue;
+				if (!level.passable[c] && !(ally.flying && level.avoid[c])) continue;
+				if (dest == -1 || PathFinder.distance[dest] > PathFinder.distance[c]) {
+					dest = c;
+				} else if (PathFinder.distance[dest] == PathFinder.distance[c]) {
+					if (level.trueDistance(ally.pos, dest) > level.trueDistance(ally.pos, c)) {
+						dest = c;
+					}
+				}
+			}
+			if (dest == -1 || PathFinder.distance[dest] == Integer.MAX_VALUE || ally.rooted) {
+				GLog.w(attributed(true, com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(
+						com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Preparation.class, "out_of_reach")));
+				releaseAllyNow(ally);
+				return;
+			}
+			ally.pos = dest;
+			level.occupyCell(ally);
+			if (ally.sprite != null) {
+				ally.sprite.place(ally.pos);
+				ally.sprite.turnTo(ally.pos, cell);
+			}
+			com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(ally.pos).burst(
+					com.shatteredpixel.shatteredpixeldungeon.effects.Speck.factory(
+							com.shatteredpixel.shatteredpixeldungeon.effects.Speck.WOOL), 6);
+			Sample.INSTANCE.play(com.shatteredpixel.shatteredpixeldungeon.Assets.Sounds.PUFF);
+			level.updateFieldOfView(ally, ally.fieldOfView);
+			sheet.syncFromBody();
+		}
+		//his attack order, consumed as the action's continuation (released
+		//below, the body's next act executes it: vanilla's next())
+		ally.handleCell(enemy.pos);
+		releaseAllyNow(ally);
+	}
+
+	//host, render thread: run one consumed ITEM order for player 2
+	private static void runAllyItemAction(PlayerAlly ally, Order o) {
+		if (!active || role != Role.HOST || ally == null) return;
+		if (!ally.itemInFlight()) return; //taken back (X) before it ran
+		//run 3: an indicator ability rides the ITEM order's shape
+		if (INDICATOR_REF.equals(o.itemRef)) {
+			runAllyIndicatorAction(ally, o);
+			return;
+		}
+		CoopAllyHero sheet = ally.sheet();
+		Item item = resolveItemRef(sheet, o.itemRef);
+		if (!ally.isAlive() || item == null) {
+			GLog.w(playerName(true) + "'s item action couldn't start.");
+			releaseAllyNow(ally);
+			return;
+		}
+		//host-authoritative: re-check the session refusals for him
+		String refusal = sessionItemRefusal(item, o.action, true, sheet);
+		if (refusal != null) {
+			GLog.w(playerName(true) + ": " + refusal);
+			releaseAllyNow(ally);
+			return;
+		}
+		sheet.resetActionFlags();
+		presetActive = true;
+		presetActionItem = item;
+		presetChoice = actionNeedsChoice(item, o.action) ? o.tCell : -1;
+		presetCell = presetChoice >= 0 ? -1 : o.tCell;
+		presetItem = o.tItem == null ? null : resolveItemRef(sheet, o.tItem);
+		final boolean[] ran = {false};
+		try {
+			asAlly(ally, () -> {
+				if (!item.actions(sheet).contains(o.action)) return;
+				ran[0] = true;
+				itemActionDepth++;
+				try {
+					item.execute(sheet, o.action);
+				} finally {
+					itemActionDepth--;
+				}
+			});
+		} catch (RuntimeException e) {
+			//an item path that can't run for player 2: never wedge the
+			//session on it
+			GLog.w(playerName(true) + "'s item action failed.");
+			sheet.resetActionFlags();
+		} finally {
+			presetActive = false;
+			presetCell = -1;
+			presetItem = null;
+			presetChoice = -1;
+			presetActionItem = null;
+		}
+		if (!ran[0]) {
+			GLog.w(playerName(true) + "'s item action couldn't start.");
+		}
+		//zero-time / refused: nothing charged and nothing animating. The
+		//ally is released with no time spent (the hero's W10 zero-time
+		//activation leaves him parked at his input point the same way)
+		if (ally.itemInFlight() && pendingAllyWnd == null
+				&& !sheet.actionCharged() && !sheet.actionAsync()) {
+			releaseAllyNow(ally);
+		}
+		wakeDeltaThread();
+	}
+
+	//the sheet's next() (and the body's operate completion while an
+	//item action is in flight): the action is over
+	public static void allyItemActionReleased(PlayerAlly ally) {
+		if (ally == null) return;
+		if (allySwapDepth > 0) {
+			deferredRelease = ally;
+			return;
+		}
+		releaseAllyNow(ally);
+	}
+
+	private static void releaseAllyNow(PlayerAlly ally) {
+		//run 3: the action is over, so a relayed window can't be answered
+		dropPendingAllyWindow();
+		//an asynchronous action's landing (zap, throw, chains) may have
+		//healed or moved the sheet after asAlly returned: copy it over
+		ally.sheet().syncToBody();
+		if (ally.itemInFlight()) ally.endItemAction();
+		ally.next();
+		wakeDeltaThread();
+	}
+
+	private static void abandonUnchargedAllyItem(PlayerAlly ally) {
+		if (ally.itemInFlight() && !ally.sheet().actionCharged() && !ally.sheet().actionAsync()) {
+			releaseAllyNow(ally);
+		}
+	}
+
+	//coop35 (W4): player 2's ankh, the mirror of Hero.die's ankh block
+	//for the ankh holder = player 2 (his own sheet's belongings; blessed
+	//preferred, as vanilla). Blessed: HP = HT/4, cured, invulnerable,
+	//ankh consumed, same spot (vanilla Hero.die). Unblessed: vanilla's
+	//resurrect (InterlevelScene.resurrect + Hero.resurrect) applied to
+	//player 2 on THIS floor: full HP, LostInventory, 3 turns of
+	//invisibility, a LostBackpack left where he fell, and a respawn
+	//cell at least ~30 tiles away chosen by vanilla's own loop. Not
+	//mirrored (hero-global, see the report): the floor memory wipe, the
+	//sealed-floor regeneration, and the keep-items window. Runs in every
+	//mode (ally-only). Returns true when player 2 was saved.
+	public static boolean allyAnkhSaves(PlayerAlly ally, Object cause) {
+		if (ally == null || ally.isDowned()) return false;
+		CoopAllyHero sheet = ally.sheet();
+		com.shatteredpixel.shatteredpixeldungeon.items.Ankh ankh = null;
+		for (com.shatteredpixel.shatteredpixeldungeon.items.Ankh i
+				: sheet.belongings.getAllItems(com.shatteredpixel.shatteredpixeldungeon.items.Ankh.class)) {
+			if (ankh == null || i.isBlessed()) ankh = i;
+		}
+		if (ankh == null) return false;
+		final com.shatteredpixel.shatteredpixeldungeon.items.Ankh used = ankh;
+		ally.clearOrders();
+		withAllyQuickslot(sheet, () -> used.detach(sheet.belongings.backpack));
+		com.shatteredpixel.shatteredpixeldungeon.Statistics.ankhsUsed++;
+		com.shatteredpixel.shatteredpixeldungeon.journal.Catalog.countUse(com.shatteredpixel.shatteredpixeldungeon.items.Ankh.class);
+		if (used.isBlessed()) {
+			ally.HP = Math.max(1, ally.HT / 4);
+			com.shatteredpixel.shatteredpixeldungeon.items.potions.PotionOfHealing.cure(ally);
+			Buff.prolong(ally, com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Invulnerability.class,
+					com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Invulnerability.DURATION);
+			if (ally.sprite != null) {
+				com.shatteredpixel.shatteredpixeldungeon.effects.SpellSprite.show(ally,
+						com.shatteredpixel.shatteredpixeldungeon.effects.SpellSprite.ANKH);
+			}
+			GameScene.flash(0x80FFFF40);
+			Sample.INSTANCE.play(com.shatteredpixel.shatteredpixeldungeon.Assets.Sounds.TELEPORT);
+			GLog.w(attributed(true, com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(Hero.class, "revive")));
+		} else {
+			Level level = Dungeon.level;
+			int invPos = ally.pos;
+			int dest = -1;
+			int tries = 0;
+			if (level != null) {
+				do {
+					dest = level.randomRespawnCell(ally);
+					tries++;
+				} while (tries < 1000 && dest != -1 && (level.traps.get(dest) != null
+						|| (level.plants.get(dest) != null && tries < 500)
+						|| level.trueDistance(invPos, dest) <= 30 - (tries / 10)));
+			}
+			ally.HP = ally.HT;
+			Buff.affect(ally, com.shatteredpixel.shatteredpixeldungeon.actors.buffs.LostInventory.class);
+			Buff.affect(ally, com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Invisibility.class, 3f);
+			if (level != null) {
+				Heap lost = level.drop(new com.shatteredpixel.shatteredpixeldungeon.items.LostBackpack(), invPos);
+				if (lost != null && lost.sprite != null) lost.sprite.drop(invPos);
+			}
+			if (dest != -1) {
+				com.shatteredpixel.shatteredpixeldungeon.items.scrolls.ScrollOfTeleportation.appear(ally, dest);
+				if (level != null) level.occupyCell(ally);
+			}
+			GameScene.flash(0x80FFFF40);
+			Sample.INSTANCE.play(com.shatteredpixel.shatteredpixeldungeon.Assets.Sounds.TELEPORT);
+			GLog.w(playerName(true) + " was resurrected by an ankh, without their pack.");
+		}
+		return true;
+	}
+
+	//coop35 (W5): whether a kill belongs to player 2: his body or sheet
+	//dealt it, or it happened inside his action (an item he used, his
+	//attack, anything resolving while his item action is in flight:
+	//the actor thread is parked on him then, so nothing else acts)
+	public static boolean allyGetsKillCredit(Object cause) {
+		if (!active || role != Role.HOST) return false;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (ally == null || !ally.isAlive()) return false;
+		if (cause == ally || cause == ally.sheet()) return true;
+		if (allyActing()) return true;
+		return ally.itemInFlight();
 	}
 
 	//***
@@ -1101,6 +2845,21 @@ public class CoopSession {
 			((Hero) ch).interrupt();
 			inFlight = false;
 		}
+		//coop35: player 2's item action, the same shape: stop the order
+		//in flight (as the X button does, at its step boundary) and slot
+		//the action for the ally's next input point
+		if (!heroSide && "ITEM".equals(o.kind) && ch instanceof PlayerAlly) {
+			if (inFlight) {
+				((PlayerAlly) ch).clearOrders();
+				inFlight = false;
+			}
+		}
+		//coop35: a new input from player 2 while his consumed item action
+		//never charged anything (a refused or abandoned action) means it
+		//is over, as for the hero's W10 activation above
+		if (!heroSide && ch instanceof PlayerAlly) {
+			abandonUnchargedAllyItem((PlayerAlly) ch);
+		}
 		if (inFlight) {
 			if ("WAIT".equals(o.kind)) {
 				if (heroSide) {
@@ -1189,6 +2948,9 @@ public class CoopSession {
 			PlayerAlly ally = PlayerAlly.findAlly();
 			if (ally != null && ally.isAlive()) {
 				ally.requestClear();
+				//coop35: an item action that never charged (a prompt that
+				//went nowhere) is taken back too
+				abandonUnchargedAllyItem(ally);
 			}
 		}
 		wakeParty();
@@ -1429,6 +3191,20 @@ public class CoopSession {
 			ally.queueWait();
 			priceInFlight(false, ally, o);
 			return INPUT_FED;
+		}
+		if ("ITEM".equals(o.kind)) {
+			//coop35: consumed like a tap (gate passed), executed like
+			//the hero's W10 activation: the ally parks here with its
+			//item action in flight (isCommitted stays true), and the
+			//action runs on the render thread against the parked ally,
+			//with player 2's sheet as the user. Its own time charge
+			//(the sheet's spend/spendAndNext) lands on the ally's clock
+			//and its release (next) ends the park: vanilla's shape.
+			ally.beginItemAction();
+			priceInFlight(false, ally, o);
+			final Order item = o;
+			postToRender(() -> runAllyItemAction(ally, item));
+			return INPUT_PARK;
 		}
 		//a fizzled order parks, like the hero's fizzled tap
 		if (ally.handleCell(o.cell)) {
@@ -1704,10 +3480,27 @@ public class CoopSession {
 	//wrapping round when there are more items than cells. Equipped items
 	//stay equipped. Host actor thread.
 	private static void spillOwnItems(Char body) {
-		if (!(body instanceof Hero)) return; //player 2: no own inventory yet
-		Hero hero = (Hero) body;
+		//coop35 (W1): player 2 spills HIS OWN backpack (his sheet's);
+		//equipped items stay equipped for both players (coop34 D4)
+		Hero hero;
+		if (body instanceof Hero) {
+			hero = (Hero) body;
+		} else if (body instanceof PlayerAlly) {
+			hero = ((PlayerAlly) body).sheet();
+			hero.pos = body.pos;
+		} else {
+			return;
+		}
+		final Hero owner = hero;
+		if (body instanceof PlayerAlly) {
+			withAllyQuickslot((CoopAllyHero) owner, () -> spillBackpack(owner, body.pos));
+		} else {
+			spillBackpack(owner, body.pos);
+		}
+	}
+
+	private static void spillBackpack(Hero hero, int pos) {
 		Level level = Dungeon.level;
-		int pos = hero.pos;
 		if (level == null || pos < 0) return;
 		ArrayList<Item> items = new ArrayList<>(hero.belongings.backpack.items);
 		if (items.isEmpty()) return;
@@ -1832,7 +3625,9 @@ public class CoopSession {
 			Dungeon.hero.next();
 		}
 		PlayerAlly ally = PlayerAlly.findAlly();
-		if (ally != null) {
+		//coop35: never release player 2 mid item action (the action
+		//releases him itself, see allyItemActionReleased)
+		if (ally != null && !ally.itemInFlight()) {
 			ally.next();
 		}
 	}
@@ -1909,7 +3704,7 @@ public class CoopSession {
 	private static float orderPrice(Char ch, int from, Order o) {
 		//(coop33 W10: an activation is shown as a flat one-tick
 		//estimate; its real cost is vanilla's, charged when it runs)
-		if ("WAIT".equals(o.kind) || "ABILITY".equals(o.kind)) return Actor.TICK;
+		if ("WAIT".equals(o.kind) || "ABILITY".equals(o.kind) || "ITEM".equals(o.kind)) return Actor.TICK;
 		return cellCost(ch, from, o.cell);
 	}
 
@@ -2216,6 +4011,9 @@ public class CoopSession {
 	//scrolls/potions/rings with this run's identification
 	//assignments, exactly as Dungeon.loadGame restores them.
 	private static String snapshotFloor() {
+		//coop35: Dungeon.hero is player 2's sheet during his item action
+		if (allySwapActive()) return null;
+		final int epochAtStart = swapEpoch;
 		try {
 			Bundle bundle = new Bundle();
 			bundle.put("seed", Dungeon.seed);
@@ -2234,6 +4032,7 @@ public class CoopSession {
 			Actor.storeNextID(bundle);
 			ByteArrayOutputStream out = new ByteArrayOutputStream();
 			Bundle.write(bundle, out);
+			if (allySwapActive() || swapEpoch != epochAtStart) return null;
 			return Base64.getEncoder().encodeToString(out.toByteArray());
 		} catch (Exception e) {
 			//a snapshot is built off the actor thread and can race
@@ -2287,6 +4086,11 @@ public class CoopSession {
 	private static final HashMap<Integer, String> shadowBuffs = new HashMap<>();
 	private static int[] shadowMap = null;
 	private static String shadowHeroSig = null;
+	//coop35 (W1): player 2's sheet signature last sent (allySheetSignature)
+	private static String shadowAllySheet = null;
+	//coop35 run 3: player 2's indicator action descriptor last sent
+	//(allyActionDescriptor; "" = none)
+	private static String shadowAllyAct = null;
 	private static String shadowQHero = null;
 	private static String shadowQAlly = null;
 	private static int shadowDepth = -1;
@@ -2618,6 +4422,8 @@ public class CoopSession {
 			shadowMapped = null;
 			shadowMap = null;
 			shadowHeroSig = null;
+			shadowAllySheet = null;
+			shadowAllyAct = null;
 			shadowQHero = null;
 			shadowQAlly = null;
 			shadowDepth = -1;
@@ -2649,6 +4455,12 @@ public class CoopSession {
 			shadowTraps.putAll(currentTraps());
 			shadowBlobs.putAll(currentBlobs());
 			shadowHeroSig = heroStateSignature();
+			//coop35 (W1): the snapshot's ally bundle carries his sheet
+			try {
+				shadowAllySheet = allySheetSignature();
+			} catch (Exception e) {
+				shadowAllySheet = null;
+			}
 			//coop34 (W5): the snapshot's hero and ally bundles carry it
 			shadowDown = downSignature();
 			//coop33 (W9): the level bundle carries visited/mapped
@@ -2666,6 +4478,10 @@ public class CoopSession {
 	private static void deltaPass() {
 		if (!active || role != Role.HOST || !started) return;
 		if (Dungeon.level == null || Dungeon.hero == null) return;
+		//coop35: never read the world while Dungeon.hero is player 2's
+		//sheet (an item action of his is running); see swapEpoch
+		if (allySwapActive()) return;
+		final int epochAtStart = swapEpoch;
 
 		//a floor transition (or a map-size change, or too many
 		//terrain changes for one message) means the guest's whole
@@ -2721,6 +4537,8 @@ public class CoopSession {
 		String busy = null;
 		String down = null;
 		String heroState = null;
+		String allySheet = null;
+		String allyAct = null;
 		String qHero = fmt2(totalTicks(true));
 		String qAlly = fmt2(totalTicks(false));
 		boolean qChanged;
@@ -2932,6 +4750,19 @@ public class CoopSession {
 				shadowHeroSig = sig;
 				heroState = buildHeroState();
 			}
+			//coop35 (W1): player 2's own inventory/level, as his whole
+			//sheet, whenever its signature changes
+			String asig = allySheetSignature();
+			if (!asig.equals(shadowAllySheet)) {
+				allySheet = buildAllySheet();
+				if (allySheet != null) shadowAllySheet = asig;
+			}
+			//coop35 run 3: player 2's ActionIndicator action, on change
+			String aact = allyActionDescriptor();
+			if (!aact.equals(shadowAllyAct)) {
+				shadowAllyAct = aact;
+				allyAct = aact;
+			}
 			qChanged = !qHero.equals(shadowQHero) || !qAlly.equals(shadowQAlly);
 			if (qChanged) {
 				shadowQHero = qHero;
@@ -2990,7 +4821,7 @@ public class CoopSession {
 		if (spawn.length() == 0 && move.length() == 0 && hp.length() == 0
 				&& state.length() == 0
 				&& die.length() == 0 && heap.length() == 0 && heapDel.length() == 0
-				&& cells == null && heroState == null && buffs.length() == 0
+				&& cells == null && heroState == null && allySheet == null && allyAct == null && buffs.length() == 0
 				&& logs.isEmpty() && sounds.isEmpty() && attacks.isEmpty() && !qChanged
 				&& emo.length() == 0 && plants.length() == 0 && traps.length() == 0
 				&& blobs.length() == 0 && busy == null && down == null
@@ -3008,6 +4839,8 @@ public class CoopSession {
 		if (heapDel.length() > 0) msg.append(",\"heapDel\":[").append(heapDel).append(']');
 		if (cells != null) msg.append(",\"cells\":[").append(cells).append(']');
 		if (heroState != null) msg.append(",\"heroState\":").append(heroState);
+		if (allySheet != null) msg.append(",\"allySheet\":\"").append(allySheet).append('"');
+		if (allyAct != null) msg.append(",\"allyAct\":\"").append(allyAct).append('"');
 		if (buffs.length() > 0) msg.append(",\"buffs\":[").append(buffs).append(']');
 		if (emo.length() > 0) msg.append(",\"emo\":[").append(emo).append(']');
 		if (plants.length() > 0) msg.append(",\"plants\":[").append(plants).append(']');
@@ -3069,6 +4902,15 @@ public class CoopSession {
 			msg.append(']');
 		}
 		msg.append('}');
+		//coop35: the pass overlapped a player 2 item action (Dungeon.hero
+		//may have been his sheet for some reads): discard it and resync
+		//the guest from a fresh snapshot next pass
+		if (allySwapActive() || swapEpoch != epochAtStart) {
+			synchronized (deltaLock) {
+				shadowMap = null;
+			}
+			return;
+		}
 		netSend(msg.toString());
 	}
 
@@ -3274,6 +5116,7 @@ public class CoopSession {
 			shadowMapped = null;
 			shadowMap = null;
 			shadowHeroSig = null;
+			shadowAllySheet = null;
 			shadowQHero = null;
 			shadowQAlly = null;
 			shadowDepth = -1;
@@ -3403,6 +5246,11 @@ public class CoopSession {
 		//directly (as a snapshot load does) must leave it at NONE
 		//for a plain entry with no fall/rise effects
 		InterlevelScene.mode = InterlevelScene.Mode.NONE;
+		//coop35 (W1): the snapshot's ally bundle restored player 2's own
+		//sheet; the guest's inventory UI and quickslots are his
+		guestSheetOverride = null;
+		PlayerAlly snapAlly = PlayerAlly.findAlly();
+		if (snapAlly != null) Dungeon.quickslot = snapAlly.sheet().quickslot;
 		Game.switchScene(GameScene.class);
 	}
 
@@ -3665,6 +5513,12 @@ public class CoopSession {
 				}
 			}
 		}
+
+		//coop35 (W1): player 2's own sheet (inventory, level, class)
+		String allySheetData = jsonStr(line, "allySheet");
+		if (allySheetData != null) applyAllySheet(allySheetData);
+		String allyActData = jsonStr(line, "allyAct");
+		if (allyActData != null) applyAllyAction(allyActData);
 
 		body = arrayBody(line, "heroState");
 		if (body != null) {
@@ -4101,6 +5955,9 @@ public class CoopSession {
 	//no codes (an older host) each slot is rebound to a rebuilt item
 	//of the same class, best effort.
 	private static void applyPuppetQuickslots(Hero hero, ArrayList<String> codes) {
+		//coop35 (W1): the guest's bar is player 2's own (guestAdoptSheet);
+		//player 1's bindings are no longer shown there
+		if (guestSheet() != null) return;
 		Item[] eq = equippedItems(hero);
 		ArrayList<Item> pack = hero.belongings.backpack.items;
 		for (int s = 0; s < QuickSlot.SIZE; s++) {
@@ -4297,6 +6154,13 @@ public class CoopSession {
 		if ("WAIT".equals(o.kind)) {
 			return "W";
 		}
+		if ("ITEM".equals(o.kind)) {
+			//coop35: I:<itemRef>|<action>|<tCell>|<tItem or ->. Refs are
+			//[eb0-9.] only; actions are the items' AC_ constants (upper
+			//case words), so neither can contain '|' or a JSON quote
+			return "I:" + o.itemRef + "|" + o.action + "|" + o.tCell + "|"
+					+ (o.tItem == null ? "-" : o.tItem);
+		}
 		return "C:" + o.cell;
 	}
 
@@ -4310,6 +6174,15 @@ public class CoopSession {
 		if (s.startsWith("C:")) {
 			try {
 				return new Order("CELL", Integer.parseInt(s.substring(2)));
+			} catch (NumberFormatException e) {
+				return null;
+			}
+		}
+		if (s.startsWith("I:")) {
+			String[] f = s.substring(2).split("\\|", -1);
+			if (f.length != 4 || f[0].isEmpty() || f[1].isEmpty()) return null;
+			try {
+				return new Order(f[0], f[1], Integer.parseInt(f[2]), "-".equals(f[3]) ? null : f[3]);
 			} catch (NumberFormatException e) {
 				return null;
 			}

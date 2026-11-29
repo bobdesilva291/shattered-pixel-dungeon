@@ -974,6 +974,19 @@ public class GameScene extends PixelScene {
 	}
 
 	private static Thread actorThread;
+
+	//multiplayer fork (coop35 run 3): true while the actor thread is not
+	//running game logic: absent, dead, or waiting (parked for input, or
+	//finished for now, or waiting on a moving sprite before an act). Only
+	//this render thread wakes a waiting actor thread (update(), and the
+	//sprites' motion completion), so on the render thread a true result
+	//holds for the rest of the calling frame's code. Used by co-op to
+	//apply player 2's zero-time talent upgrades the way vanilla applies
+	//the hero's: while the simulation is parked.
+	public static boolean actorThreadIdle() {
+		Thread t = actorThread;
+		return t == null || !t.isAlive() || t.getState() == Thread.State.WAITING;
+	}
 	
 	//sometimes UI changes can be prompted by the actor thread.
 	// We queue any removed element destruction, rather than destroying them in the actor thread.
@@ -1627,6 +1640,9 @@ public class GameScene extends PixelScene {
 	}
 	
 	public static void show( Window wnd ) {
+		//multiplayer fork (coop35): a window opened by player 2's item
+		//action would sit on the HOST's screen; suppressed (as dismissed)
+		if (CoopSession.suppressAllyWindow( wnd )) return;
 		if (scene != null) {
 			cancel();
 
@@ -1827,6 +1843,10 @@ public class GameScene extends PixelScene {
 	}
 	
 	public static void selectCell( CellSelector.Listener listener ) {
+		//multiplayer fork (coop35): inside player 2's item action the
+		//target was composed on the guest's screen: fed directly, no
+		//selector on the host's screen
+		if (CoopSession.presuppliedCell(listener)) return;
 		if (cellSelector.listener != null && cellSelector.listener != defaultCellListener){
 			cellSelector.listener.onSelect(null);
 		}
@@ -1849,6 +1869,8 @@ public class GameScene extends PixelScene {
 	}
 	
 	public static WndBag selectItem( WndBag.ItemSelector listener ) {
+		//multiplayer fork (coop35): see selectCell
+		if (CoopSession.presuppliedItem(listener)) return null;
 		cancel();
 
 		if (scene != null) {
@@ -2006,7 +2028,12 @@ public class GameScene extends PixelScene {
 	}
 
 	public static void examineObject(Object o){
-		if (o == Dungeon.hero){
+		//multiplayer fork (coop35 run 3): on the co-op guest the hero is
+		//player 1's puppet, while WndHero is player 2's own window there:
+		//examining player 1 shows his level, class and health instead
+		if (o == Dungeon.hero && CoopSession.puppetMode){
+			GameScene.show( CoopSession.partnerInfoWindow() );
+		} else if (o == Dungeon.hero){
 			GameScene.show( new WndHero() );
 		} else if ( o instanceof Mob && ((Mob) o).isActive() ){
 			GameScene.show(new WndInfoMob((Mob) o));

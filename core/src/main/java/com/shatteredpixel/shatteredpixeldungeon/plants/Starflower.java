@@ -47,7 +47,7 @@ public class Starflower extends Plant {
 			if (Dungeon.level.heroFOV[ch.pos]){
 				new Flare(6, 32).color(0xFFFF00, true).show(ch.sprite, 2f);
 			}
-			if (ch instanceof Hero && ((Hero) ch).subClass == HeroSubClass.WARDEN){
+			if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch) != null && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch).subClass == HeroSubClass.WARDEN /*coop35 run 3: player 2's body too*/){
 				Buff.prolong(ch, Recharging.class, Recharging.DURATION);
 				SpellSprite.show( ch, SpellSprite.CHARGE );
 			}

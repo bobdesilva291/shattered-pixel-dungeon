@@ -220,7 +220,7 @@ public enum Talent {
 		@Override
 		public boolean act() {
 			//barrier every 2/1 turns, to a max of 3/5
-			if (((Hero)target).hasTalent(Talent.PROTECTIVE_SHADOWS) && target.invisible > 0){
+			if (((Hero)target).hasTalent(Talent.PROTECTIVE_SHADOWS) && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).invisible > 0){ //coop35 run 3: player 2's body
 				Barrier barrier = Buff.affect(target, Barrier.class);
 				if (barrier.shielding() < 1 + 2*((Hero)target).pointsInTalent(Talent.PROTECTIVE_SHADOWS)) {
 					barrierInc += 0.5f * ((Hero) target).pointsInTalent(Talent.PROTECTIVE_SHADOWS);
@@ -531,7 +531,9 @@ public enum Talent {
 			}
 		}
 
-		if (talent == PROTECTIVE_SHADOWS && hero.invisible > 0){
+		//multiplayer fork (coop35 run 3): invisibility lives on player 2's
+		//body (his sheet's own counter is never raised); identical for the hero
+		if (talent == PROTECTIVE_SHADOWS && com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(hero).invisible > 0){
 			Buff.affect(hero, Talent.ProtectiveShadowsTracker.class);
 		}
 
@@ -545,7 +547,12 @@ public enum Talent {
 			}
 		}
 
-		if (talent == HEIGHTENED_SENSES || talent == FARSIGHT || talent == DIVINE_SENSE){
+		//multiplayer fork (coop35 run 3): for player 2's sheet (upgraded
+		//inside the co-op swap) these would recompute PLAYER 1's shared
+		//heroFOV from the sheet and run the hero's visible-mob interrupt on
+		//it; player 2's vision is his body's own, refreshed every turn
+		if ((talent == HEIGHTENED_SENSES || talent == FARSIGHT || talent == DIVINE_SENSE)
+				&& !(hero instanceof com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero)){
 			Dungeon.observe();
 			Dungeon.hero.checkVisibleMobs();
 		}

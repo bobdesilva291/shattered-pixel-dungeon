@@ -45,7 +45,9 @@ public class Invisibility extends FlavourBuff {
 	@Override
 	public boolean attachTo( Char target ) {
 		if (super.attachTo( target )) {
-			target.invisible++;
+			//multiplayer fork (coop35 run 3): the body on the map (player 2's sheet
+			//passes itself here; the field must change on his body). Identity otherwise
+			com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.bodyOf(target).invisible++;
 			if (target instanceof Hero && ((Hero) target).subClass == HeroSubClass.ASSASSIN){
 				Buff.affect(target, Preparation.class);
 			}
@@ -88,6 +90,10 @@ public class Invisibility extends FlavourBuff {
 	}
 
 	public static void dispel(Char ch){
+		//multiplayer fork (coop35): item paths pass their user (curUser),
+		//which is the hero in vanilla; null falls back to the hero
+		if (ch == null) ch = Dungeon.hero;
+		if (ch == null) return;
 
 		for ( Buff invis : ch.buffs( Invisibility.class )){
 			invis.detach();

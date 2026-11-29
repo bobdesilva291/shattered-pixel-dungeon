@@ -203,7 +203,19 @@ public class Window extends Group implements Signal.Listener<KeyEvent> {
 	@Override
 	public void destroy() {
 		super.destroy();
-		
+
+		Camera.remove( camera );
+		KeyEvent.removeKeyListener( this );
+	}
+
+	//multiplayer fork (coop35 run 3): a window built during player 2's
+	//item action on the co-op host is never shown there (it is suppressed,
+	//or relayed to the guest). Its constructor still registered a camera
+	//and a key listener: without this, the host's keys (Esc/back) would
+	//reach the invisible window and run its back action as player 1's.
+	//Leaves the object usable (a relayed answer still calls into it);
+	//a later hide()/destroy() is harmless.
+	public void coopDetachInput() {
 		Camera.remove( camera );
 		KeyEvent.removeKeyListener( this );
 	}

@@ -125,8 +125,10 @@ public class CrystalMimic extends Mimic {
 
 	@Override
 	public int attackProc(Char enemy, int damage) {
-		if (alignment == Alignment.NEUTRAL && enemy == Dungeon.hero){
-			steal( Dungeon.hero );
+		//multiplayer fork (coop35 run 4): player 2's body too (his own pack)
+		if (alignment == Alignment.NEUTRAL && (enemy == Dungeon.hero
+				|| enemy instanceof com.shatteredpixel.shatteredpixeldungeon.actors.mobs.npcs.PlayerAlly)){
+			steal( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(enemy) );
 
 		} else {
 			ArrayList<Integer> candidates = new ArrayList<>();
@@ -155,9 +157,14 @@ public class CrystalMimic extends Mimic {
 
 		if (item != null && !item.unique && item.level() < 1 ) {
 
-			GLog.w( Messages.get(this, "ate", item.name()) );
+			GLog.w( com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.attributedFor(hero, Messages.get(this, "ate", item.name())) );
 			if (!item.stackable) {
-				Dungeon.quickslot.convertToPlaceholder(item);
+				//multiplayer fork (coop35 run 4): the victim's own quickslot bar
+				if (hero instanceof com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero) {
+					((com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero) hero).quickslot.convertToPlaceholder(item);
+				} else {
+					Dungeon.quickslot.convertToPlaceholder(item);
+				}
 			}
 			item.updateQuickslot();
 

@@ -89,7 +89,7 @@ public class Sword extends MeleeWeapon {
 		}
 
 		Char enemy = Actor.findChar(target);
-		if (enemy == null || enemy == hero || hero.isCharmedBy(enemy) || !Dungeon.level.heroFOV[target]) {
+		if (enemy == null || com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.isSelf(hero, enemy) || hero.isCharmedBy(enemy) || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target)) { //coop35 run 4: the user's own FOV
 			GLog.w(Messages.get(wep, "ability_no_target"));
 			return;
 		}
@@ -111,7 +111,7 @@ public class Sword extends MeleeWeapon {
 					Sample.INSTANCE.play(Assets.Sounds.HIT_STRONG);
 				}
 
-				Invisibility.dispel();
+				Invisibility.dispel(hero);
 
 				if (!enemy.isAlive()){
 					hero.next();

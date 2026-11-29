@@ -50,13 +50,23 @@ public abstract class Trinket extends Item {
 			return -1;
 		}
 
-		Trinket trinket = Dungeon.hero.belongings.getItem(trinketType);
+		//multiplayer fork (coop35 run 3): trinkets act on the whole run
+		//(level generation, drops, enemies), so in a co-op session the
+		//party's best copy counts, whichever player carries it. Player 1
+		//even while the co-op swap makes Dungeon.hero player 2's sheet.
+		//Offline: exactly the hero's, as vanilla
+		com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero p1 =
+				com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.realHero();
+		Trinket trinket = p1 == null || p1.belongings == null ? null : p1.belongings.getItem(trinketType);
+		int lvl = trinket != null ? trinket.buffedLvl() : -1;
 
-		if (trinket != null){
-			return trinket.buffedLvl();
-		} else {
-			return -1;
+		com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero p2 =
+				com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.partnerSheet();
+		if (p2 != null && p2.belongings != null){
+			Trinket t2 = p2.belongings.getItem(trinketType);
+			if (t2 != null) lvl = Math.max(lvl, t2.buffedLvl());
 		}
+		return lvl;
 	}
 
 	@Override

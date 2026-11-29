@@ -61,7 +61,7 @@ public class Whip extends MeleeWeapon {
 		for (Char ch : Actor.chars()){
 			if (ch.alignment == Char.Alignment.ENEMY
 					&& !hero.isCharmedBy(ch)
-					&& Dungeon.level.heroFOV[ch.pos]
+					&& com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, ch.pos) //coop35 run 4: the user's own FOV
 					&& hero.canAttack(ch)){
 				targets.add(ch);
 				if (closest == null || Dungeon.level.trueDistance(hero.pos, closest.pos) > Dungeon.level.trueDistance(hero.pos, ch.pos)){
@@ -89,7 +89,7 @@ public class Whip extends MeleeWeapon {
 						onAbilityKill(hero, ch);
 					}
 				}
-				Invisibility.dispel();
+				Invisibility.dispel(hero);
 				hero.spendAndNext(hero.attackDelay());
 				afterAbilityUsed(hero);
 			}

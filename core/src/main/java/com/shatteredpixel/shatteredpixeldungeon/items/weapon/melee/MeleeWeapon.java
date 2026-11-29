@@ -423,6 +423,20 @@ public class MeleeWeapon extends Weapon {
 		public int charges = 2;
 		public float partialCharge;
 
+		//multiplayer fork (coop35): the charger's owner (player 2's sheet
+		//for his charger: it keeps its Hero target, see CoopAllyHero),
+		//and whether the action button belongs to this screen's hero
+		private Hero owner(){
+			return target instanceof Hero ? (Hero)target : Dungeon.hero;
+		}
+
+		//coop35 run 3: player 1's (the local button) or player 2's sheet,
+		//whose setAction ActionIndicator routes to his own co-op button
+		private boolean localOwner(){
+			return owner() == com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.realHero()
+					|| owner() instanceof com.shatteredpixel.shatteredpixeldungeon.coop.CoopAllyHero;
+		}
+
 		@Override
 		public boolean act() {
 			if (charges < chargeCap()){
@@ -431,12 +445,12 @@ public class MeleeWeapon extends Weapon {
 					float chargeToGain = 1/(60f-1.5f*(chargeCap()-charges));
 
 					//40 to 30 turns per charge for champion
-					if (Dungeon.hero.subClass == HeroSubClass.CHAMPION){
+					if (owner().subClass == HeroSubClass.CHAMPION){
 						chargeToGain *= 1.5f;
 					}
 
 					//50% slower charge gain with brawler's stance enabled, even if buff is inactive
-					if (Dungeon.hero.buff(RingOfForce.BrawlersStance.class) != null){
+					if (owner().buff(RingOfForce.BrawlersStance.class) != null){
 						chargeToGain *= 0.50f;
 					}
 
@@ -458,7 +472,7 @@ public class MeleeWeapon extends Weapon {
 				partialCharge = 0;
 			}
 
-			if (ActionIndicator.action != this && Dungeon.hero.subClass == HeroSubClass.CHAMPION) {
+			if (ActionIndicator.action != this && owner().subClass == HeroSubClass.CHAMPION && localOwner()) {
 				ActionIndicator.setAction(this);
 			}
 
@@ -468,7 +482,7 @@ public class MeleeWeapon extends Weapon {
 
 		@Override
 		public void fx(boolean on) {
-			if (on && Dungeon.hero.subClass == HeroSubClass.CHAMPION) {
+			if (on && owner().subClass == HeroSubClass.CHAMPION && localOwner()) {
 				ActionIndicator.setAction(this);
 			}
 		}
@@ -481,10 +495,10 @@ public class MeleeWeapon extends Weapon {
 
 		public int chargeCap(){
 			//caps at level 19 with 8 or 10 charges
-			if (Dungeon.hero.subClass == HeroSubClass.CHAMPION){
-				return Math.min(10, 4 + (Dungeon.hero.lvl - 1) / 3);
+			if (owner().subClass == HeroSubClass.CHAMPION){
+				return Math.min(10, 4 + (owner().lvl - 1) / 3);
 			} else {
-				return Math.min(8, 2 + (Dungeon.hero.lvl - 1) / 3);
+				return Math.min(8, 2 + (owner().lvl - 1) / 3);
 			}
 		}
 

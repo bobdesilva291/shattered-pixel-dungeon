@@ -138,7 +138,25 @@ public class Alchemize extends Spell {
 	};
 
 
-	public static class WndAlchemizeItem extends WndInfoItem {
+	public static class WndAlchemizeItem extends WndInfoItem implements com.shatteredpixel.shatteredpixeldungeon.coop.CoopRelayWindow {
+
+		//multiplayer fork (coop35 run 4): each button's label and exactly
+		//what it does, recorded as built, so player 2's copy can be relayed
+		//to the guest as options
+		private final ArrayList<String> coopLabels = new ArrayList<>();
+		private final ArrayList<Runnable> coopActions = new ArrayList<>();
+		private String coopTitleText;
+
+		private RedButton coopButton( String label, Runnable action ){
+			coopLabels.add(label);
+			coopActions.add(action);
+			return new RedButton(label) {
+				@Override
+				protected void onClick() {
+					action.run();
+				}
+			};
+		}
 
 		private static final float GAP		= 2;
 		private static final int BTN_HEIGHT	= 18;
@@ -149,6 +167,7 @@ public class Alchemize extends Spell {
 			super(item);
 
 			this.owner = owner;
+			coopTitleText = Messages.titleCase(item.name());
 
 			float pos = height;
 
@@ -164,14 +183,11 @@ public class Alchemize extends Spell {
 						pos = warn.bottom();
 					}
 
-					RedButton btnSell = new RedButton(Messages.get(this, "sell", item.value())) {
-						@Override
-						protected void onClick() {
-							WndTradeItem.sell(item);
-							hide();
-							consumeAlchemize();
-						}
-					};
+					RedButton btnSell = coopButton(Messages.get(this, "sell", item.value()), () -> {
+						WndTradeItem.sell(item);
+						hide();
+						consumeAlchemize();
+					});
 					btnSell.setRect(0, pos + GAP, width, BTN_HEIGHT);
 					btnSell.icon(new ItemSprite(ItemSpriteSheet.GOLD));
 					add(btnSell);
@@ -181,25 +197,19 @@ public class Alchemize extends Spell {
 				} else {
 
 					int priceAll = item.value();
-					RedButton btnSell1 = new RedButton(Messages.get(this, "sell_1", priceAll / item.quantity())) {
-						@Override
-						protected void onClick() {
-							WndTradeItem.sellOne(item);
-							hide();
-							consumeAlchemize();
-						}
-					};
+					RedButton btnSell1 = coopButton(Messages.get(this, "sell_1", priceAll / item.quantity()), () -> {
+						WndTradeItem.sellOne(item);
+						hide();
+						consumeAlchemize();
+					});
 					btnSell1.setRect(0, pos + GAP, width, BTN_HEIGHT);
 					btnSell1.icon(new ItemSprite(ItemSpriteSheet.GOLD));
 					add(btnSell1);
-					RedButton btnSellAll = new RedButton(Messages.get(this, "sell_all", priceAll)) {
-						@Override
-						protected void onClick() {
-							WndTradeItem.sell(item);
-							hide();
-							consumeAlchemize();
-						}
-					};
+					RedButton btnSellAll = coopButton(Messages.get(this, "sell_all", priceAll), () -> {
+						WndTradeItem.sell(item);
+						hide();
+						consumeAlchemize();
+					});
 					btnSellAll.setRect(0, btnSell1.bottom() + 1, width, BTN_HEIGHT);
 					btnSellAll.icon(new ItemSprite(ItemSpriteSheet.GOLD));
 					add(btnSellAll);
@@ -212,35 +222,32 @@ public class Alchemize extends Spell {
 			if (item.energyVal() > 0) {
 				if (item.quantity() == 1) {
 
-					RedButton btnEnergize = new RedButton(Messages.get(this, "energize", item.energyVal())) {
-						@Override
-						protected void onClick() {
-							if (item instanceof Trinket){
-								GameScene.show(new WndOptions(new ItemSprite(item), Messages.titleCase(item.name()),
-										Messages.get(WndEnergizeItem.class, "trinket_warn"),
-										Messages.get(WndEnergizeItem.class, "trinket_yes"),
-										Messages.get(WndEnergizeItem.class, "trinket_no")){
+					RedButton btnEnergize = coopButton(Messages.get(this, "energize", item.energyVal()), () -> {
+						if (item instanceof Trinket){
+							GameScene.show(new WndOptions(new ItemSprite(item), Messages.titleCase(item.name()),
+									Messages.get(WndEnergizeItem.class, "trinket_warn"),
+									Messages.get(WndEnergizeItem.class, "trinket_yes"),
+									Messages.get(WndEnergizeItem.class, "trinket_no")){
 
-									@Override
-									protected void onSelect(int index) {
-										if (index == 0) {
-											WndEnergizeItem.energizeAll(item);
-										}
+								@Override
+								protected void onSelect(int index) {
+									if (index == 0) {
+										WndEnergizeItem.energizeAll(item);
 									}
+								}
 
-									@Override
-									public void hide() {
-										super.hide();
-										WndAlchemizeItem.this.hide();
-									}
-								});
-							} else {
-								WndEnergizeItem.energizeAll(item);
-								hide();
-								consumeAlchemize();
-							}
+								@Override
+								public void hide() {
+									super.hide();
+									WndAlchemizeItem.this.hide();
+								}
+							});
+						} else {
+							WndEnergizeItem.energizeAll(item);
+							hide();
+							consumeAlchemize();
 						}
-					};
+					});
 					btnEnergize.setRect(0, pos + GAP, width, BTN_HEIGHT);
 					btnEnergize.icon(new ItemSprite(ItemSpriteSheet.ENERGY));
 					add(btnEnergize);
@@ -250,25 +257,19 @@ public class Alchemize extends Spell {
 				} else {
 
 					int energyAll = item.energyVal();
-					RedButton btnEnergize1 = new RedButton(Messages.get(this, "energize_1", energyAll / item.quantity())) {
-						@Override
-						protected void onClick() {
-							WndEnergizeItem.energizeOne(item);
-							hide();
-							consumeAlchemize();
-						}
-					};
+					RedButton btnEnergize1 = coopButton(Messages.get(this, "energize_1", energyAll / item.quantity()), () -> {
+						WndEnergizeItem.energizeOne(item);
+						hide();
+						consumeAlchemize();
+					});
 					btnEnergize1.setRect(0, pos + GAP, width, BTN_HEIGHT);
 					btnEnergize1.icon(new ItemSprite(ItemSpriteSheet.ENERGY));
 					add(btnEnergize1);
-					RedButton btnEnergizeAll = new RedButton(Messages.get(this, "energize_all", energyAll)) {
-						@Override
-						protected void onClick() {
-							WndEnergizeItem.energizeAll(item);
-							hide();
-							consumeAlchemize();
-						}
-					};
+					RedButton btnEnergizeAll = coopButton(Messages.get(this, "energize_all", energyAll), () -> {
+						WndEnergizeItem.energizeAll(item);
+						hide();
+						consumeAlchemize();
+					});
 					btnEnergizeAll.setRect(0, btnEnergize1.bottom() + 1, width, BTN_HEIGHT);
 					btnEnergizeAll.icon(new ItemSprite(ItemSpriteSheet.ENERGY));
 					add(btnEnergizeAll);
@@ -280,6 +281,24 @@ public class Alchemize extends Spell {
 
 			resize( width, (int)pos );
 
+		}
+
+		//multiplayer fork (coop35 run 4): CoopRelayWindow
+		@Override
+		public String coopTitle() { return coopTitleText; }
+
+		@Override
+		public String coopMessage() { return Messages.get(Alchemize.class, "prompt"); }
+
+		@Override
+		public String[] coopOptions() { return coopLabels.toArray(new String[0]); }
+
+		@Override
+		public boolean coopEnabled( int index ) { return true; }
+
+		@Override
+		public void coopSelect( int index ) {
+			if (index >= 0 && index < coopActions.size()) coopActions.get(index).run();
 		}
 
 		private void consumeAlchemize(){

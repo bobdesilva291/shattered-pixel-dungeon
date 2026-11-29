@@ -74,7 +74,7 @@ public abstract class ClericSpell {
 	}
 
 	public void onSpellCast(HolyTome tome, Hero hero){
-		Invisibility.dispel();
+		Invisibility.dispel(hero); //coop35 run 4: the user
 		if (hero.hasTalent(Talent.SATIATED_SPELLS) && hero.buff(Talent.SatiatedSpellsTracker.class) != null){
 			int amount = 1 + 2*hero.pointsInTalent(Talent.SATIATED_SPELLS);
 			Buff.affect(hero, Barrier.class).setShield(amount);

@@ -113,7 +113,7 @@ public class Dagger extends MeleeWeapon {
 		}
 
 		PathFinder.buildDistanceMap(Dungeon.hero.pos, BArray.or(Dungeon.level.passable, Dungeon.level.avoid, null), maxDist);
-		if (PathFinder.distance[target] == Integer.MAX_VALUE || !Dungeon.level.heroFOV[target] || hero.rooted) {
+		if (PathFinder.distance[target] == Integer.MAX_VALUE || !com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.seesCell(hero, target) || hero.rooted) { //coop35 run 4: the user's own FOV
 			GLog.w(Messages.get(wep, "ability_target_range"));
 			if (Dungeon.hero.rooted) PixelScene.shake( 1, 1f );
 			return;

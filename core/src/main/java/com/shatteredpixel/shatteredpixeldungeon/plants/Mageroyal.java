@@ -44,10 +44,12 @@ public class Mageroyal extends Plant {
 		if (ch != null) {
 			PotionOfHealing.cure(ch);
 
-			if (ch instanceof Hero) {
+			//multiplayer fork (coop35 run 3): player 2's body too
+			Hero h = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.heroOf(ch);
+			if (h != null) {
 				GLog.i( Messages.get(this, "refreshed") );
 
-				if (((Hero) ch).subClass == HeroSubClass.WARDEN){
+				if (h.subClass == HeroSubClass.WARDEN){
 					Buff.affect(ch, BlobImmunity.class, BlobImmunity.DURATION/2f);
 				}
 			}
