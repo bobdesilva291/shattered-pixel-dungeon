@@ -383,9 +383,13 @@ public class MeleeWeapon extends Weapon {
 
 	@Override
 	public String status() {
-		if (isEquipped(Dungeon.hero)
-				&& Dungeon.hero.buff(Charger.class) != null) {
-			Charger buff = Dungeon.hero.buff(Charger.class);
+		//multiplayer fork (coop38 W2): the hero whose inventory this screen
+		//shows (player 2's display sheet on the co-op guest, carrying a
+		//copy of his weapon charger; Dungeon.hero everywhere else)
+		Hero uiH = com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero();
+		if (isEquipped(uiH)
+				&& uiH.buff(Charger.class) != null) {
+			Charger buff = uiH.buff(Charger.class);
 			return buff.charges + "/" + buff.chargeCap();
 		} else {
 			return super.status();

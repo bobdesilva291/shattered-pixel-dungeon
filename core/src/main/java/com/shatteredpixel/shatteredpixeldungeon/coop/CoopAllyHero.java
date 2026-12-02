@@ -254,6 +254,28 @@ public class CoopAllyHero extends Hero {
 		}
 	}
 
+	//coop38 (W2): the sheet is never on the actor list, so a buff that
+	//ever lands in its OWN set (Char.buffs field) or in the body's set
+	//without being scheduled would never act: a wand/artifact/ring/class
+	//armor charger frozen forever. By construction neither should happen
+	//on the host (add() forwards to the body, Char.add / Actor.add(Char)
+	//schedule the body's buffs), so this is an idempotent backstop, run at
+	//the top of each of player 2's turns (PlayerAlly.act, host session):
+	//strays in the sheet's own set move to the body, and every hero-target
+	//buff in the body's set is scheduled (Actor.add is a no-op for one
+	//already scheduled, so nothing is ever double-ticked)
+	public void coopEnsureBuffsScheduled() {
+		if (!bound()) return;
+		for (Buff b : super.buffs()) {
+			super.remove(b);
+			add(b);
+		}
+		if (!com.shatteredpixel.shatteredpixeldungeon.actors.Actor.chars().contains(body)) return;
+		for (Buff b : body.buffs()) {
+			if (keepsHeroTarget(b)) com.shatteredpixel.shatteredpixeldungeon.actors.Actor.add(b);
+		}
+	}
+
 	public static boolean keepsHeroTarget(Buff buff) {
 		String n = buff.getClass().getName();
 		return buff instanceof com.shatteredpixel.shatteredpixeldungeon.actors.buffs.Berserk

@@ -356,7 +356,7 @@ public class MenuPane extends Component {
 						@Override
 						public void hide() {
 							super.hide();
-							if (SPDSettings.intro()){
+							if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.tutorialOn()){ //multiplayer fork (coop38 W8)
 								GameScene.endIntro();
 							}
 						}

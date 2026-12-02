@@ -598,9 +598,14 @@ public class GameScene extends PixelScene {
 				//CoopSession.queueFlashStrength), on both screens
 				private boolean coopTinted = false;
 
+				//coop38 (W10): applied in draw(), not update(). This box is
+				//disabled every frame (refreshCoopButtons: enable(false) sets
+				//active = false), and Group.update skips inactive members, so
+				//coop36's update() override never ran and the flash never
+				//showed on either screen. Group.draw draws every visible
+				//member whatever its active flag
 				@Override
-				public void update() {
-					super.update();
+				public void draw() {
 					float s = CoopSession.queueFlashStrength();
 					if (s > 0) {
 						bg.tint(0x33FF33, 0.75f * s);
@@ -609,6 +614,7 @@ public class GameScene extends PixelScene {
 						bg.resetColor();
 						coopTinted = false;
 					}
+					super.draw();
 				}
 			};
 			coopStatusButton.camera = uiCamera;
@@ -843,7 +849,8 @@ public class GameScene extends PixelScene {
 		}
 
 		//Tutorial
-		if (SPDSettings.intro()){
+		//multiplayer fork (coop38 W8): never in an online session
+		if (CoopSession.tutorialOn()){
 
 			if (Document.ADVENTURERS_GUIDE.isPageFound(Document.GUIDE_INTRO)){
 				GameScene.flashForDocument(Document.ADVENTURERS_GUIDE, Document.GUIDE_INTRO);
@@ -862,7 +869,7 @@ public class GameScene extends PixelScene {
 			if (inventory != null) inventory.visible = inventory.active = false;
 		}
 
-		if (!SPDSettings.intro() &&
+		if (!CoopSession.tutorialOn() &&
 				Rankings.INSTANCE.totalNumber > 0 &&
 				!Document.ADVENTURERS_GUIDE.isPageRead(Document.GUIDE_DIEING)){
 			GameScene.flashForDocument(Document.ADVENTURERS_GUIDE, Document.GUIDE_DIEING);
@@ -882,7 +889,10 @@ public class GameScene extends PixelScene {
 		PlayerAlly ally = PlayerAlly.findAlly();
 		if (ally != null && ally.isAlive()
 				&& PlayerAlly.chosenClass == null && !PlayerAlly.classChoiceOffered
-				&& !CoopSession.isHost()){
+				//coop38 (W5): in an online session the guest's prompt is
+				//CoopSession.guestClassPrompt (driven by the host's data,
+				//re-offered until a class is confirmed); offline unchanged
+				&& !CoopSession.active){
 			PlayerAlly.classChoiceOffered = true;
 			String[] classNames = new String[HeroClass.values().length];
 			for (int i = 0; i < classNames.length; i++) {
@@ -1026,12 +1036,26 @@ public class GameScene extends PixelScene {
 	private void layoutCoopButtons() {
 		if (coopStatusButton == null) return;
 		RectF insets = getCommonInsets();
-		float statusWidth = 132;
 		float clearWidth = 24;
 		float height = 20;
+		float gap = 2;
 		float y = toolbar.top() - height - 2;
-		coopStatusButton.setRect(uiCamera.width - insets.right - statusWidth, y, statusWidth, height);
-		coopClearButton.setRect(uiCamera.width - insets.right - statusWidth - clearWidth - 2, y, clearWidth, height);
+		//coop38 (W11): kept out of vanilla's tag column. layoutTags stacks
+		//the attack / loot (blue pickup) / action / resume tags upward from
+		//toolbar.top() in a column Tag.SIZE (+ safe inset) wide at the screen
+		//edge (right, or left with flipped tags). The box used to end at the
+		//right inset, i.e. ON that column: it covered the loot button, the
+		//lowest tag whenever no attack tag shows. Same geometry layoutTags
+		//uses; the box (and X) sit beside the column, never over it
+		RectF tagInsets = Game.platform.getSafeInsets( PlatformSupport.INSET_ALL ).scale(1f / uiCamera.zoom);
+		boolean tagsOnLeft = SPDSettings.flipTags();
+		float tagWidth = Tag.SIZE + (tagsOnLeft ? tagInsets.left : tagInsets.right);
+		float right = tagsOnLeft ? uiCamera.width - insets.right : uiCamera.width - tagWidth - gap;
+		float leftLimit = (tagsOnLeft ? tagWidth : insets.left) + gap;
+		//full width where it fits; narrowed (never under 60) on a narrow screen
+		float statusWidth = Math.max(60, Math.min(132, right - leftLimit - clearWidth - gap));
+		coopStatusButton.setRect(right - statusWidth, y, statusWidth, height);
+		coopClearButton.setRect(right - statusWidth - clearWidth - gap, y, clearWidth, height);
 		coopButtonsY = y;
 	}
 
@@ -1088,6 +1112,8 @@ public class GameScene extends PixelScene {
 		//multiplayer fork (coop37, W3): the guest's camera follows player
 		//2 (no-op unless guest in puppetMode)
 		CoopSession.guestCameraGuard();
+		//coop38 (W5): player 2's class prompt, until the host confirms it
+		CoopSession.guestClassPrompt();
 
 		//multiplayer fork (phase 3): keep the co-op queue display in
 		//sync with the session's queue state
@@ -1275,6 +1301,10 @@ public class GameScene extends PixelScene {
 			scene.resume.setRect( tagLeft, pos - Tag.SIZE, tagWidth, Tag.SIZE );
 			scene.resume.flip(tagsOnLeft);
 		}
+
+		//multiplayer fork (coop38 W11): the co-op queue box follows the tag
+		//column's side and inset (no-op offline: no box)
+		scene.layoutCoopButtons();
 	}
 	
 	@Override
@@ -1570,6 +1600,8 @@ public class GameScene extends PixelScene {
 	}
 
 	public static void flashForDocument( Document doc, String page ){
+		//multiplayer fork (coop38 W8): no tutorial hints in an online session
+		if (doc == Document.ADVENTURERS_GUIDE && CoopSession.blockGuideHints()) return;
 		if (scene != null) {
 			if (doc == Document.ADVENTURERS_GUIDE){
 				if (!page.equals(Document.GUIDE_INTRO)) {

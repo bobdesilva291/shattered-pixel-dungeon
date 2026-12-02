@@ -63,6 +63,13 @@ public class Artifact extends KindofMisc {
 	//used by some artifacts to keep track of duration of effects or cooldowns to use.
 	protected int cooldown = 0;
 
+	//multiplayer fork (coop38 W2): charge state for player 2's sheet
+	//signature (CoopSession), so the guest's display copy is resent when
+	//the charge moves even while status() hides it (unidentified/cursed)
+	public String coopChargeSig() {
+		return charge + "/" + cooldown;
+	}
+
 	@Override
 	public boolean doEquip( final Hero hero ) {
 

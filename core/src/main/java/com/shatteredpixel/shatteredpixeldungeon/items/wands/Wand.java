@@ -727,7 +727,16 @@ public abstract class Wand extends Item {
 					QuickSlotButton.target(Actor.findChar(cell));
 				
 				if (curWand.tryToZap(curUser, target)) {
-					
+
+					//multiplayer fork (coop38 W1): the zapper, captured here and
+					//restored when the bolt lands, as Item.cast does for a throw.
+					//The landing (onZap, wandProc, wandUsed and its time charge)
+					//reads the static curUser, which in a session both players'
+					//item paths write: it must name THIS zap's user (player 2's
+					//sheet for his zap) when the callback runs. Offline nothing
+					//writes curUser in between, so this is identical there
+					final Hero zapUser = curUser;
+
 					curUser.busy();
 
 					//backup barrier logic
@@ -770,12 +779,14 @@ public abstract class Wand extends Item {
 								new Callback() {
 									@Override
 									public void call() {
+										curUser = zapUser;
 										curWand.wandUsed();
 									}
 								});
 					} else {
 						curWand.fx(shot, new Callback() {
 							public void call() {
+								curUser = zapUser;
 								curWand.onZap(shot);
 								if (Random.Float() < WondrousResin.extraCurseEffectChance()){
 									WondrousResin.forcePositive = true;
@@ -785,10 +796,12 @@ public abstract class Wand extends Item {
 												@Override
 												public void call() {
 													WondrousResin.forcePositive = false;
+													curUser = zapUser;
 													curWand.wandUsed();
 												}
 											});
 								} else {
+									curUser = zapUser;
 									curWand.wandUsed();
 								}
 							}

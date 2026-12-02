@@ -266,6 +266,19 @@ public abstract class Actor implements Bundlable {
 		return current != null;
 	}
 
+	//multiplayer fork (coop38 W3b): true only while the actor thread is
+	//asleep in process()'s park wait. Lets the co-op host tell "the world is
+	//paused on this character" (parked, current kept) apart from "this
+	//character is mid-act". Written by the actor thread only; never read
+	//offline (CoopSession is the only reader, session host only)
+	private static volatile boolean coopWaiting = false;
+
+	//the actor the world is parked on, or null when the actor thread is
+	//running (or idle with nothing current)
+	public static Actor coopParkedActor(){
+		return coopWaiting ? current : null;
+	}
+
 	public static int curActorPriority() {
 		return current != null ? current.actPriority() : HERO_PRIO;
 	}
@@ -345,20 +358,52 @@ public abstract class Actor implements Bundlable {
 			if (!interrupted && !Game.switchingScene()) {
 				float earliest = Float.MAX_VALUE;
 
-				synchronized (Actor.class) {
-					for (Actor actor : all) {
+				//multiplayer fork (coop38 W3b): phase priority. At a resume
+				//from a full co-op pause the players' queued targeted item
+				//orders act first (CoopSession.phasePick, validated there),
+				//each in its own step at its own time counter; everything
+				//else keeps the normal pick below. Taken outside the Actor
+				//lock (phasePick takes the session's queue lock). Always
+				//null offline: the queue only fills on a session host.
+				Actor phase = CoopSession.active ? CoopSession.phasePick() : null;
 
-						//some actors will always go before others if time is equal.
-						//multiplayer fork: full ties (same time and priority) are
-						//broken by lower actor id, so the pick never depends on
-						//the iteration order of the actor set
-						if (actor.time < earliest ||
-								actor.time == earliest && (current == null || actor.actPriority() > current.actPriority()) ||
-								actor.time == earliest && current != null && actor.actPriority() == current.actPriority() && actor.id() < current.id()) {
-							earliest = actor.time;
-							current = actor;
+				synchronized (Actor.class) {
+					if (phase != null && all.contains( phase )) {
+						current = phase;
+					} else {
+						for (Actor actor : all) {
+
+							//some actors will always go before others if time is equal.
+							//multiplayer fork: full ties (same time and priority) are
+							//broken by lower actor id, so the pick never depends on
+							//the iteration order of the actor set
+							if (actor.time < earliest ||
+									actor.time == earliest && (current == null || actor.actPriority() > current.actPriority()) ||
+									actor.time == earliest && current != null && actor.actPriority() == current.actPriority() && actor.id() < current.id()) {
+								earliest = actor.time;
+								current = actor;
+							}
+
 						}
 
+						//multiplayer fork (coop38 W14): random tie-break between
+						//the two players (owner ruling, Nov 28, 2026). If the scan
+						//winner is one of the two player characters and the other
+						//one is due at exactly the same time, the host flips a coin
+						//between them, ignoring their priority gap (hero 0, ally
+						//-19). Any actor that won the slot outright (earlier time,
+						//or higher priority at that time) already beat both, so
+						//nothing else is touched. tiePartner is null offline, on
+						//the guest, and for any other winner. One flip per tied
+						//slot (a re-scan after a park/wake reuses it), and the
+						//coin is not the gameplay RNG (see CoopSession.tieWinner)
+						if (current != null && CoopSession.active) {
+							Actor partner = CoopSession.tiePartner( current );
+							if (partner != null && partner.time == current.time
+									&& all.contains( partner )) {
+								current = CoopSession.tieWinner( current, partner, current.time );
+							}
+						}
 					}
 				}
 			}
@@ -412,11 +457,14 @@ public abstract class Actor implements Bundlable {
 
 					//signals to the gamescene that actor processing is finished for now
 					Thread.currentThread().notify();
-					
+
 					try {
+						coopWaiting = true; //coop38 W3b, see coopParkedActor
 						Thread.currentThread().wait();
 					} catch (InterruptedException e) {
 						interrupted = true;
+					} finally {
+						coopWaiting = false;
 					}
 				}
 			}

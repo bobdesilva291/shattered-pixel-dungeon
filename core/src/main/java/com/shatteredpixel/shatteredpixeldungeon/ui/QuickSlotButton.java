@@ -100,7 +100,15 @@ public class QuickSlotButton extends Button {
 					}
 				} else {
 					Item item = select(slotNum);
-					if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.contains(item) && !GameScene.cancel() && !CoopSession.routeItemAction(item, item.defaultAction())) {
+					//multiplayer fork (coop38 W1): in a session the click is
+					//routed even when cancel() had something to cancel. Vanilla
+					//only gets here with the hero ready (the gate above), so its
+					//cancel() can only close an open selector; in a session the
+					//gate is open in every hero state and cancel() also clears a
+					//queued walk's curAction (or the composing selector of the
+					//previous click), returning true: the wand zap (or any
+					//quickslot item) was silently eaten. Offline: unchanged
+					if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.uiHero().belongings.contains(item) && (!GameScene.cancel() || CoopSession.active) && !CoopSession.routeItemAction(item, item.defaultAction())) {
 						GameScene.centerNextWndOnInvPane();
 						item.execute(Dungeon.hero);
 						if (item.usesTargeting) {

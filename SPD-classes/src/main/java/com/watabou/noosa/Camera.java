@@ -170,10 +170,37 @@ public class Camera extends Gizmo {
 	//what percentage of the screen to ignore when follow panning.
 	// 0% means always keep in the center, 50% would mean pan until target is within center 50% of screen
 	float followDeadzone = 0f;
-	
+
+	//multiplayer fork (coop38 W4): a follow lock for the main camera. When
+	//the lock answers a visual, every camera move the game makes (snapTo,
+	//panTo, panFollow) is redirected onto that visual at the call itself,
+	//and update() re-binds the follow before panning, so no other target
+	//can move the view for even one frame. A drag (shift) is untouched.
+	//Used only by the co-op guest (its own character's sprite); the lock is
+	//null, or answers null, everywhere else, so vanilla is unchanged.
+	public interface FollowLock {
+		Visual target();
+	}
+
+	public static FollowLock followLock = null;
+
+	private Visual lockedTarget() {
+		if (followLock == null || this != main) return null;
+		Visual v = followLock.target();
+		return v;
+	}
+
 	@Override
 	public synchronized void update() {
 		super.update();
+
+		Visual lock = lockedTarget();
+		if (lock != null && followTarget != lock) {
+			//(a target swap, or the locked visual was re-created): follow
+			//the locked one, with no position jump
+			followTarget = lock;
+			if (panIntensity <= 0f) panIntensity = 5f;
+		}
 
 		float deadX = 0;
 		float deadY = 0;
@@ -249,6 +276,16 @@ public class Camera extends Gizmo {
 	}
 	
 	public synchronized void snapTo(float x, float y ) {
+		Visual lock = lockedTarget();
+		if (lock != null) {
+			//coop38 (W4): snapped onto the locked visual, still following it
+			x = lock.x + lock.width()/2f;
+			y = lock.y + lock.height()/2f;
+			scroll.set( x - width / 2f, y - height / 2f ).offset(centerOffset);
+			followTarget = lock;
+			panIntensity = 5f;
+			return;
+		}
 		scroll.set( x - width / 2f, y - height / 2f ).offset(centerOffset);
 		panIntensity = 0f;
 		followTarget = null;
@@ -259,12 +296,21 @@ public class Camera extends Gizmo {
 	}
 	
 	public synchronized void panTo( PointF dst, float intensity ){
+		Visual lock = lockedTarget();
+		if (lock != null) {
+			//coop38 (W4): never pans away from the locked visual
+			followTarget = lock;
+			panIntensity = intensity;
+			return;
+		}
 		panTarget = dst.offset(centerOffset);
 		panIntensity = intensity;
 		followTarget = null;
 	}
 	
 	public synchronized void panFollow(Visual target, float intensity ){
+		Visual lock = lockedTarget();
+		if (lock != null) target = lock; //coop38 (W4)
 		followTarget = target;
 		panIntensity = intensity;
 	}

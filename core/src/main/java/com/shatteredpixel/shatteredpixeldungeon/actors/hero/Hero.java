@@ -2217,7 +2217,8 @@ public class Hero extends Char {
 			else {
 				//multiplayer fork (coop34, W2): a visible trap the session
 				//lets the players path over is a valid next step
-				if ((!Dungeon.level.passable[path.get(0)] && !CoopSession.playerMayEnter(this, path.get(0)))
+				//coop38 (W13): target-aware (a well is never a transit step)
+				if ((!Dungeon.level.passable[path.get(0)] && !CoopSession.playerMayPathOver(this, path.get(0), target))
 						|| CoopSession.blockingCharAt(this, path.get(0)) != null) {
 					newPath = true;
 				}
@@ -3034,7 +3035,7 @@ public class Hero extends Char {
 						}
 
 						//don't want to let the player search though hidden doors in tutorial
-						if (SPDSettings.intro()){
+						if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.tutorialOn()){ //multiplayer fork (coop38 W8)
 							chance = 0;
 						}
 						

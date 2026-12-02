@@ -182,6 +182,25 @@ public class CoopSession {
 		return active && role == Role.HOST;
 	}
 
+	//coop38 (W8): vanilla's first-run tutorial ("intro" mode:
+	//SPDSettings.intro(), a per-device setting) never runs in an online
+	//session, on either screen: the in-game checks read this instead of the
+	//setting. It hid the guest's toolbar/status/inventory until he read the
+	//guidebook page (endIntro), stopped hunger, hid floor 1's entrance doors
+	//and blocked searching, all per device, so the two screens disagreed.
+	//The setting itself is left alone (an offline run later still gets the
+	//tutorial). Offline: exactly SPDSettings.intro()
+	public static boolean tutorialOn() {
+		return com.shatteredpixel.shatteredpixeldungeon.SPDSettings.intro() && !active;
+	}
+
+	//coop38 (W8): the Adventurer's Guide hint flashes (journal button flash,
+	//"you found a guide page" lines, the hero status hint) are suppressed in
+	//a session (GameScene.flashForDocument)
+	public static boolean blockGuideHints() {
+		return active;
+	}
+
 	public static boolean isGuest() {
 		return active && role == Role.GUEST;
 	}
@@ -238,6 +257,17 @@ public class CoopSession {
 			if (PlayerAlly.bindControl()) {
 				guestControlBound = true;
 			}
+			//coop38 (W7): the snapshot's level was restored with a fresh,
+			//all-false heroFOV (Level.restoreFromBundle; vanilla's
+			//Dungeon.switchLevel computes it, which the snapshot path
+			//bypasses), and nothing recomputed it until a delta reported
+			//player 2 moving or terrain changing: after every floor change
+			//and every resync he saw only darkness until he acted. Compute
+			//his sight now, and redraw the whole fog from it
+			if (Dungeon.level != null && Dungeon.hero != null) {
+				Dungeon.observe();
+				GameScene.updateFog();
+			}
 			//the guest enters this scene directly from a snapshot,
 			//bypassing InterlevelScene, and GameScene.create never
 			//assigns the cell selector a listener: in the normal
@@ -283,6 +313,26 @@ public class CoopSession {
 	//so the vanilla look-around drag is untouched, as in vanilla until the
 	//character's next move. Idle before the first bind (bindControl's
 	//job) and once his body is gone (dead: no sprite to follow).
+	//coop38 (W4): the camera-level lock behind the guard. coop37's guard
+	//below only re-bound the follow TARGET, after the fact, with a slow pan
+	//(5f): any move that had already shifted the view (GameScene.create's
+	//snapTo/panTo onto the hero on every guest scene build, before the hook
+	//re-snapped; a one-frame panFollow at 20f from a hero-sprite move;
+	//a follow left on a dead, re-created ally sprite) showed player 1 and
+	//slid back, which reads exactly as "snapped onto P1". The lock makes
+	//Camera itself redirect every snapTo/panTo/panFollow onto player 2's
+	//live sprite at the call, and re-bind the follow inside Camera.update
+	//before it pans. It answers null (vanilla camera) everywhere except the
+	//co-op guest with player 2's sprite on screen (guestOwnSprite).
+	static {
+		com.watabou.noosa.Camera.followLock = new com.watabou.noosa.Camera.FollowLock() {
+			@Override
+			public com.watabou.noosa.Visual target() {
+				return guestOwnSprite();
+			}
+		};
+	}
+
 	public static void guestCameraGuard() {
 		if (!guestControlBound) return;
 		com.watabou.noosa.Visual own = guestOwnSprite();
@@ -628,6 +678,14 @@ public class CoopSession {
 				if (role != Role.HOST) return;
 				Order o = decodeOrder(jsonStr(line, "order"));
 				if (o == null) return;
+				//coop38 (W3): a targeted item order remembers the enemy the
+				//guest aimed at (the world is waiting on his input, so the
+				//host's map is the one he composed against). A choice index
+				//rides tCell for the mask/crown (0..3, border wall cells, so
+				//never an enemy), and runAllyItemAction ignores tChar there
+				if ("ITEM".equals(o.kind) && o.tCell >= 0) {
+					o.tChar = trackedEnemyAt(PlayerAlly.findAlly(), o.tCell);
+				}
 				hostRouteInput(false, o);
 				break;
 			}
@@ -682,7 +740,18 @@ public class CoopSession {
 				if (role != Role.GUEST) return;
 				String data = jsonStr(line, "data");
 				if (data == null) return;
-				postToRender(() -> applyFloor(data));
+				//coop38 (W10): the host's interrupt counter at the snapshot
+				final String qiStr = jsonStr(line, "qi");
+				postToRender(() -> {
+					if (qiStr != null) {
+						try {
+							guestInterruptSeq = Integer.parseInt(qiStr);
+						} catch (NumberFormatException e) {
+							//older host: learned from the first delta as before
+						}
+					}
+					applyFloor(data);
+				});
 				break;
 			}
 			case "delta": {
@@ -733,7 +802,13 @@ public class CoopSession {
 				if (role != Role.HOST) return;
 				HeroClass hc = parseHeroClass(jsonStr(line, "class"));
 				if (hc == null) return;
+				//coop38 (W5): the guest resends its pick until the host's
+				//data shows his class; once the kit is given the class is
+				//the sheet's and a late resend must not change it
+				PlayerAlly given = PlayerAlly.findAlly();
+				if (given != null && given.kitGiven() && hasClassTalents(given.sheet())) return;
 				PlayerAlly.chosenClass = hc;
+				allyClassReceived = true;
 				//the sprite refresh has to happen on the render thread
 				postToRender(() -> {
 					PlayerAlly ally = PlayerAlly.findAlly();
@@ -1092,6 +1167,12 @@ public class CoopSession {
 		//also records its item, action and composed target, for the
 		//readout's price only (host-local, never encoded)
 		Item priceItem = null;
+		//coop38 (W3): the visible enemy standing on tCell when the targeted
+		//action was composed (host-local, never encoded: the host resolves
+		//it on receipt of the guest's intent). The action re-resolves its
+		//target to this enemy's CURRENT cell at execution, the way a melee
+		//order holds its target Char (resolveTrackedCell)
+		Char tChar = null;
 
 		Order(String itemRef, String action, int tCell, String tItem) {
 			this.kind = "ITEM";
@@ -1128,6 +1209,7 @@ public class CoopSession {
 	private static void resetQueueState() {
 		//coop35 run 3: no relayed window survives a queue reset
 		pendingAllyWnd = null;
+		clearTie(); //coop38 (W14)
 		heroAbilityInFlight = false;
 		heroAbilityMetering = false; //coop36 (W1)
 		heroPresetCell = -1;
@@ -1138,6 +1220,7 @@ public class CoopSession {
 			hostHeroSlotTicks = 0;
 			hostAllySlotTicks = 0;
 			flightPrice[0] = flightPrice[1] = -1;
+			clearPhaseLocked(); //coop38 (W3b)
 		}
 	}
 
@@ -1428,6 +1511,11 @@ public class CoopSession {
 		if (!active || role != Role.HOST || ally == null || ally.kitGiven()) return;
 		HeroClass cls = PlayerAlly.chosenClass;
 		if (cls == null) return;
+		//coop38 (W5): only a class the guest picked in THIS session. The
+		//static can be stale from an earlier run or session in this process
+		//(Dungeon.init resets it for a new run, a loaded save does not), and
+		//granting that would skip his prompt and give him the wrong kit
+		if (!allyClassReceived) return;
 		ally.markKitGiven();
 		CoopAllyHero sheet = ally.sheet();
 		//coop35 crashfix: class init over a clean classless structure (a
@@ -1442,6 +1530,121 @@ public class CoopSession {
 		ally.HT = sheet.HT;
 		ally.HP = Math.min(ally.HP, ally.HT);
 		GLog.i(playerName(true) + " starts with the " + cls.title() + "'s kit.");
+	}
+
+	//***
+	// coop38 (W5): player 2 always gets the class prompt and his kit
+	//***
+
+	//host: whether the class in PlayerAlly.chosenClass came from the guest
+	//in this session (see ensureAllyKit). Reset per room
+	private static volatile boolean allyClassReceived = false;
+
+	//a sheet whose class init ran: class init fills tier 1 with the class's
+	//talents (HeroClass.initHero -> Talent.initClassTalents, its 2nd line,
+	//before any item); a classless sheet keeps every tier empty
+	//(CoopAllyHero.resetClassTalents)
+	public static boolean hasClassTalents(Hero sheet) {
+		return sheet != null && !sheet.talents.isEmpty() && !sheet.talents.get(0).isEmpty();
+	}
+
+	//host, actor thread (PlayerAlly.act, before the kit check): a kit marked
+	//given on a sheet with no class (the grant threw before class init, or
+	//an old save) is not a kit. Clear the mark so it is granted again (with
+	//the guest's pick; if none is known yet, his screen prompts him, see
+	//guestClassPrompt). Class init runs before any item, so a classless sheet
+	//holds no kit items to duplicate
+	public static void repairAllyKit(PlayerAlly ally) {
+		if (!active || role != Role.HOST || ally == null || !ally.kitGiven()) return;
+		if (hasClassTalents(ally.sheet())) return;
+		ally.coopClearKitGiven();
+		GLog.w(playerName(true) + "'s starting kit was missing: it will be granted now.");
+	}
+
+	//guest: the class picked on this screen, resent until the host's data
+	//shows player 2 with a class (a message lost or raced on a slow link
+	//must never leave him kitless), and the prompt window while it is up
+	private static HeroClass guestPickedClass = null;
+	private static long guestPickSentAt = 0;
+	private static com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions guestClassWnd = null;
+	private static final long CLASS_RESEND_MS = 3000;
+
+	//guest, from the latest host data: player 2 has no class yet
+	private static boolean guestAllyNeedsClass(PlayerAlly ally) {
+		if (ally == null) return false;
+		if (ally.kitGiven()) return false;
+		CoopAllyHero sh = guestSheet();
+		return !hasClassTalents(sh);
+	}
+
+	//guest, render thread, every frame (GameScene.update). Before coop38
+	//the prompt was a one-shot at the end of GameScene.create guarded by a
+	//process-wide flag (PlayerAlly.classChoiceOffered) set the moment the
+	//window was ADDED. The failure on a slow link: the first floor
+	//snapshot builds a scene and adds the window, the next snapshot (a
+	//resync / needFloor answer, or the host's per-floor resend) rebuilds
+	//the scene a moment later and the window dies with the old one, never
+	//seen; the flag is already set, so no later scene offers it again.
+	//No pick -> no allyClass message -> the host's kit check
+	//(chosenClass != null) never passes: player 2 plays classless and
+	//kitless for the whole run. Also lost: the window dismissed with
+	//back/Esc, an ally not yet in the first snapshot (no window), and a
+	//stale chosenClass/flag left in this process by an earlier game (no
+	//window at all). Now the prompt is driven by the host's data: as long
+	//as player 2 has no class, a prompt is up on every scene (it can't be
+	//dismissed), and a pick is resent until the host's data confirms it
+	public static void guestClassPrompt() {
+		if (!active || role != Role.GUEST || !puppetMode) return;
+		if (!(ShatteredPixelDungeon.scene() instanceof GameScene)) return;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (!guestAllyNeedsClass(ally)) {
+			guestPickedClass = null;
+			if (guestClassWnd != null && guestClassWnd.parent != null) guestClassWnd.hide();
+			guestClassWnd = null;
+			return;
+		}
+		if (guestPickedClass != null) {
+			long now = System.currentTimeMillis();
+			if (now - guestPickSentAt >= CLASS_RESEND_MS) {
+				guestPickSentAt = now;
+				sendAllyClass(guestPickedClass);
+			}
+			return;
+		}
+		if (guestClassWnd != null && guestClassWnd.parent != null) return;
+		guestClassWnd = null;
+		//never stacked over another window; offered as soon as it closes
+		if (GameScene.showingWindow()) return;
+		String[] classNames = new String[HeroClass.values().length];
+		for (int i = 0; i < classNames.length; i++) {
+			classNames[i] = HeroClass.values()[i].title();
+		}
+		guestClassWnd = new com.shatteredpixel.shatteredpixeldungeon.windows.WndOptions(
+				com.shatteredpixel.shatteredpixeldungeon.ui.Icons.get(com.shatteredpixel.shatteredpixeldungeon.ui.Icons.INFO),
+				com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(PlayerAlly.class, "choose_class_title"),
+				com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(PlayerAlly.class, "choose_class_msg"),
+				classNames) {
+			@Override
+			protected void onSelect(int index) {
+				HeroClass cls = HeroClass.values()[index];
+				guestPickedClass = cls;
+				guestPickSentAt = System.currentTimeMillis();
+				PlayerAlly.chosenClass = cls;
+				PlayerAlly.classChoiceOffered = true;
+				PlayerAlly cur = PlayerAlly.findAlly();
+				if (cur != null && cur.sprite instanceof PlayerAllySprite) {
+					((PlayerAllySprite) cur.sprite).refreshAppearance();
+				}
+				GLog.i(com.shatteredpixel.shatteredpixeldungeon.messages.Messages.get(PlayerAlly.class, "class_chosen"), cls.title());
+				sendAllyClass(cls);
+			}
+
+			@Override
+			public void onBackPressed() {
+				//the pick is required: player 2 has no class and no kit yet
+			}
+		};
+		GameScene.show(guestClassWnd);
 	}
 
 	//player 2's item reference: "e<k>" for equipped slot k (weapon,
@@ -1635,9 +1838,24 @@ public class CoopSession {
 	//the consumed order, charged to player 1
 	private static void submitHeroItemAction(final Hero hero, final Item item, final String action, final int cell) {
 		if (!active || role != Role.HOST) return;
+		//coop38 (W3): the visible enemy he aimed at, re-resolved when the
+		//order executes (see resolveTrackedCell)
+		final Char tracked = cell >= 0 ? trackedEnemyAt(hero, cell) : null;
 		Order o = new Order(() -> {
+			//coop38 (W3b): a targeted order whose item is gone by the time
+			//it runs (thrown, used up or lost since it was queued; possible
+			//once a phase-1 resolution runs ahead of it) fizzles with the
+			//standard warning. Nothing was charged; the activation is over,
+			//so the hero is left parked at his input point with an empty
+			//slot, waiting for player 1 like any fizzled order (never stuck)
+			if (cell >= 0 && !hero.belongings.contains(item)) {
+				heroAbilityInFlight = false;
+				heroPresetCell = -1;
+				noteFedFizzle(true);
+				return;
+			}
 			itemActionDepth++;
-			heroPresetCell = cell;
+			heroPresetCell = resolveTrackedCell(hero, tracked, cell);
 			try {
 				item.execute(hero, action);
 			} finally {
@@ -1650,8 +1868,56 @@ public class CoopSession {
 		});
 		o.action = action;
 		o.tCell = cell;
+		o.tChar = tracked;
 		o.priceItem = item;
 		hostRouteInput(true, o);
+	}
+
+	//***
+	// coop38 (W3): targeted item orders track their enemy
+	//***
+
+	//Compose-at-click (coop36) gave a targeted order a CELL captured when it
+	//was queued; by the time the order executes (after the partner commits
+	//and turns pass) the enemy may have walked off it, and the throw / zap /
+	//shot hit empty ground. Vanilla aims and fires in one instant, so that
+	//never happens there. A targeted order composed on a cell holding an
+	//enemy the composer could see remembers that enemy (Order.tChar), and
+	//its target is re-resolved to the enemy's current cell when the order
+	//executes, exactly as a melee order holds its target Char. Dead, gone
+	//from the level, or no longer visible to the user at execution: the
+	//composed cell (vanilla throws at empty ground fine). Session only: an
+	//Order exists only in a session.
+
+	//the visible, living enemy standing on cell for viewer (the composer:
+	//player 1's hero or player 2's body), or null
+	private static Char trackedEnemyAt(Char viewer, int cell) {
+		Level level = Dungeon.level;
+		if (viewer == null || level == null || cell < 0 || cell >= level.length()) return null;
+		Char ch = Actor.findChar(cell);
+		if (ch == null || ch == viewer || !ch.isAlive() || ch.alignment != Char.Alignment.ENEMY) return null;
+		if (!userSees(viewer, cell) || ch.invisible > 0) return null;
+		return ch;
+	}
+
+	//the cell a targeted order fires at, decided at execution (host,
+	//render thread, inside the user's own consumed step)
+	private static int resolveTrackedCell(Char user, Char tracked, int composed) {
+		if (tracked == null || user == null) return composed;
+		if (!tracked.isAlive() || !Actor.chars().contains(tracked)) return composed;
+		int at = tracked.pos;
+		if (at < 0 || Dungeon.level == null || at >= Dungeon.level.length()) return composed;
+		if (!userSees(user, at) || tracked.invisible > 0) return composed;
+		return at;
+	}
+
+	//the user's own sight: player 1's heroFOV, player 2's body's FOV
+	private static boolean userSees(Char user, int cell) {
+		if (user instanceof CoopAllyHero && ((CoopAllyHero) user).body() != null) {
+			user = ((CoopAllyHero) user).body();
+		}
+		boolean[] fov = user instanceof Hero ? Dungeon.level.heroFOV : user.fieldOfView;
+		return fov != null && cell >= 0 && cell < fov.length && fov[cell];
 	}
 
 	//coop36 (W1): player 1's composed target, fed to the cell selector
@@ -1865,6 +2131,10 @@ public class CoopSession {
 	//buff lives on his body, which the guest's unbound display sheet
 	//doesn't carry, so its star count undercounted a boosted tier
 	private static final String SHEET_BOOST = "coop_boost";
+	//coop38 (W2): the Duelist's weapon charges (his body's
+	//MeleeWeapon.Charger), resend payload only (never in a save)
+	private static final String SHEET_DCHG = "coop_dchg";
+	private static final String SHEET_DPART = "coop_dpart";
 
 	private static boolean[] allyBoostedTiers(PlayerAlly ally) {
 		boolean[] out = new boolean[Talent.MAX_TALENT_TIERS + 1];
@@ -1893,7 +2163,23 @@ public class CoopSession {
 					.append(',').append(it.level()).append(',').append(it.status())
 					.append(',').append(it.isIdentified()).append(',').append(it.cursedKnown)
 					.append(',').append(it.isEquipped(sh));
+			//coop38 (W2): charge state that status() can hide (an
+			//unidentified wand/artifact, a cursed artifact): a change must
+			//still resend, or the guest's copy keeps stale charges and the
+			//actions gated on them (ZAP, STEALTH, ...) stay missing there
+			if (it instanceof com.shatteredpixel.shatteredpixeldungeon.items.wands.Wand) {
+				com.shatteredpixel.shatteredpixeldungeon.items.wands.Wand w =
+						(com.shatteredpixel.shatteredpixeldungeon.items.wands.Wand) it;
+				sb.append(",w").append(w.curCharges).append(w.curChargeKnown);
+			} else if (it instanceof com.shatteredpixel.shatteredpixeldungeon.items.artifacts.Artifact) {
+				sb.append(",a").append(((com.shatteredpixel.shatteredpixeldungeon.items.artifacts.Artifact) it).coopChargeSig());
+			}
 		}
+		//coop38 (W2): the Duelist's weapon charges live on a buff of his
+		//body (MeleeWeapon.Charger), not on an item: carried separately
+		com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger dch =
+				ally.buff(com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger.class);
+		if (dch != null) sb.append("|D").append(dch.charges);
 		sb.append("|Q");
 		for (String r : allyQuickslotRefs(sh)) sb.append(r).append(',');
 		sb.append("|B");
@@ -1912,6 +2198,12 @@ public class CoopSession {
 			ally.sheet().storeInBundle(b);
 			b.put(SHEET_QS, allyQuickslotRefs(ally.sheet()));
 			b.put(SHEET_BOOST, allyBoostedTiers(ally));
+			com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger dch =
+					ally.buff(com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger.class);
+			if (dch != null) {
+				b.put(SHEET_DCHG, dch.charges);
+				b.put(SHEET_DPART, dch.partialCharge);
+			}
 			ByteArrayOutputStream out = new ByteArrayOutputStream();
 			Bundle.write(b, out);
 			return Base64.getEncoder().encodeToString(out.toByteArray());
@@ -1929,6 +2221,21 @@ public class CoopSession {
 			sh.restoreFromBundle(b);
 			applyAllyQuickslotRefs(sh, b.contains(SHEET_QS) ? b.getStringArray(SHEET_QS) : null);
 			if (b.contains(SHEET_BOOST)) sh.coopSetGuestBoost(b.getBooleanArray(SHEET_BOOST));
+			//coop38 (W2): a display copy of his weapon charger, listed on the
+			//unbound sheet with no side effects (never acts on the guest), so
+			//MeleeWeapon.status / the ability's charge checks read his charges
+			if (b.contains(SHEET_DCHG)) {
+				//(the restore's weapon activate may already have listed a
+				//default one on this unbound copy: overwrite that one)
+				com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger dch =
+						sh.buff(com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger.class);
+				if (dch == null) {
+					dch = new com.shatteredpixel.shatteredpixeldungeon.items.weapon.melee.MeleeWeapon.Charger();
+					sh.coopPuppetAddBuff(dch);
+				}
+				dch.charges = b.getInt(SHEET_DCHG);
+				dch.partialCharge = b.getFloat(SHEET_DPART);
+			}
 			guestSheetOverride = sh;
 			guestAdoptSheet(sh);
 		} catch (Exception e) {
@@ -2841,7 +3148,15 @@ public class CoopSession {
 		CoopAllyHero sheet = ally.sheet();
 		Item item = resolveItemRef(sheet, o.itemRef);
 		if (!ally.isAlive() || item == null) {
-			GLog.w(playerName(true) + "'s item action couldn't start.");
+			//coop38 (W3b): the item is gone (used up or lost since he queued
+			//it, possible once a phase-1 resolution runs first): the standard
+			//fizzle warning, and he is released with nothing charged, so his
+			//next act finds an empty slot and parks (never a stuck slot)
+			if (item == null && ally.isAlive()) {
+				noteFedFizzle(false);
+			} else {
+				GLog.w(playerName(true) + "'s item action couldn't start.");
+			}
 			releaseAllyNow(ally);
 			return;
 		}
@@ -2856,7 +3171,8 @@ public class CoopSession {
 		presetActive = true;
 		presetActionItem = item;
 		presetChoice = actionNeedsChoice(item, o.action) ? o.tCell : -1;
-		presetCell = presetChoice >= 0 ? -1 : o.tCell;
+		//coop38 (W3): aimed at an enemy: wherever that enemy is NOW
+		presetCell = presetChoice >= 0 ? -1 : resolveTrackedCell(ally, o.tChar, o.tCell);
 		presetItem = o.tItem == null ? null : resolveItemRef(sheet, o.tItem);
 		final boolean[] ran = {false};
 		try {
@@ -3982,6 +4298,10 @@ public class CoopSession {
 	//render loop's wake is gated on the parked actor's current
 	//being cleared, which next() arranges whenever it lands.
 	private static void wakeParty() {
+		//coop38 (W3b): if this wake resumes the world from a full pause,
+		//queue the targeted item orders to act first. Armed BEFORE the
+		//release below, while the actor thread is still parked
+		armPhase();
 		//coop33 (W10): never release the hero mid-activation (see
 		//heroAbilityInFlight); the activation releases him itself
 		if (Dungeon.hero != null && !heroAbilityInFlight) {
@@ -3993,6 +4313,222 @@ public class CoopSession {
 		if (ally != null && !ally.itemInFlight()) {
 			ally.next();
 		}
+	}
+
+	//***
+	// coop38 (W3b): phase priority for targeted item orders (owner's house
+	// rule, Nov 28, 2026)
+	//***
+
+	//Whenever time resumes from a full pause (the world parked on a player
+	//character, and this input leaves BOTH players committed), the players'
+	//queued TARGETED item orders (the actionNeedsCell family: throw, zap,
+	//shoot, targeted spells, chains, armband, targeting armor abilities)
+	//resolve before anything else: phase 1, both players, in engine time
+	//order between them. Then phase 2: everything else (moves, waits,
+	//interacts, melee, every enemy/NPC action) in the engine's normal order.
+	//
+	//Mechanism: armPhase (in wakeParty, before the parked character is
+	//released) lists the eligible characters, sorted by their time counters
+	//with the engine's own tie-breaks. Actor.process asks phasePick before
+	//its normal min-time pick, so each listed character takes its next turn
+	//ahead of the others, through its NORMAL act and input point: the order
+	//is consumed there (heroInputPoint ABILITY -> heroParked closure;
+	//allyInputPoint ITEM -> runAllyItemAction), runs inside that character's
+	//own step, is charged to that character's own clock from its own time
+	//counter (Actor.now is that character's time while it acts, as in any
+	//turn of its own), and W3's tracking re-resolves the target there. No
+	//time cost moves and the gate is untouched: the metronome still meters
+	//every charge, and the input points still check partnerCommitted.
+	//
+	//Not eligible (phase 2, unchanged): a character with an action in flight
+	//(its targeted order stays behind its own action), non-targeted item
+	//orders, fitted abilities and indicator actions, a downed character.
+	//Enemies never queue, so they get no phase. An interrupt raised by a
+	//phase-1 resolution zeroes slots by the vanilla rules; a listed order
+	//whose slot changed is dropped at pick time (validated, never stale).
+	//Host only; the list stays empty offline (armPhase returns at !active).
+	private static final ArrayList<Char> phaseChars = new ArrayList<>();
+	private static final ArrayList<Order> phaseOrders = new ArrayList<>();
+
+	private static void clearPhaseLocked() {
+		phaseChars.clear();
+		phaseOrders.clear();
+	}
+
+	//a slotted order that may resolve in phase 1 for its character
+	private static boolean phaseEligible(boolean heroSide, Char ch, Order o) {
+		if (o == null || ch == null || !ch.isAlive() || isDownedBody(ch)) return false;
+		if (heroSide) {
+			Hero hero = (Hero) ch;
+			//player 1's routed item action with a composed target cell
+			//(submitHeroItemAction: tCell >= 0 only for actionNeedsCell; his
+			//fitted abilities carry no item and stay phase 2)
+			if (!"ABILITY".equals(o.kind) || o.priceItem == null || o.tCell < 0) return false;
+			//nothing of his own still in flight (a walk, a swing, an activation)
+			return hero.curAction == null && !heroAbilityInFlight && !hero.coopSwingInFlight();
+		}
+		PlayerAlly ally = (PlayerAlly) ch;
+		if (!"ITEM".equals(o.kind) || INDICATOR_REF.equals(o.itemRef)
+				|| o.tCell < 0 || o.tItem != null) return false;
+		if (ally.hasOrders() || ally.itemInFlight() || ally.attackInFlight()) return false;
+		//the guest's cell-composed intents are exactly the targeted family;
+		//the only other tCell user is the mask/crown choice index
+		Item it = resolveItemRef(ally.sheet(), o.itemRef);
+		return it != null && !actionNeedsChoice(it, o.action);
+	}
+
+	//engine time order between the two players: the earlier time counter;
+	//coop38 (W14): an exact tie between them is the same coin as
+	//Actor.process's, for the same slot (only ever called with the hero and
+	//player 2, from armPhase while the world is parked on one of them, so a
+	//tie between them means both are due at Actor.now and the scheduler
+	//has already flipped for that slot: the parked player keeps first place)
+	private static boolean actsFirst(Char a, Char b) {
+		if (a.cooldown() != b.cooldown()) return a.cooldown() < b.cooldown();
+		return tieWinner(a, b, Actor.now()) == a;
+	}
+
+	//***
+	// coop38 (W14): random tie-break between the two players (owner ruling,
+	// Nov 28, 2026)
+	//***
+
+	//Actor.process's pick breaks time ties by actPriority, and the hero
+	//(HERO_PRIO 0) always outranks player 2 (DirectableAlly's MOB_PRIO + 1),
+	//so on an exact tie player 1 always went first and player 2 was always
+	//the latest to hit (enemies aggro'd him). Now, when the scan winner is
+	//one of the two players and the other is due at exactly the same time,
+	//Actor.process flips this coin between them. Nothing else changes: an
+	//actor due earlier, or one outranking both at that time, still wins;
+	//ties between a player and any other actor are untouched. Neither
+	//actPriority changes.
+
+	//the other player character when `winner` is one of the two, on a
+	//session host; null otherwise (offline, guest, any other actor). Actor
+	//thread, inside Actor.process's lock
+	public static Actor tiePartner(Actor winner) {
+		if (!active || role != Role.HOST || winner == null) return null;
+		Hero hero = Dungeon.hero;
+		if (hero == null) return null;
+		if (winner == hero) {
+			return PlayerAlly.findAlly();
+		}
+		if (winner instanceof PlayerAlly) {
+			return hero;
+		}
+		return null;
+	}
+
+	//host-only 50/50. A private java.util.Random, deliberately NOT
+	//com.watabou.utils.Random: Actor.process runs on the registered gameplay
+	//thread, where that class draws from the seeded gameplay stream, and a
+	//draw there would shift every later gameplay roll. The guest never runs
+	//the scheduler, so the result needs no sync (its effect arrives in the
+	//host's deltas like any other turn)
+	private static final java.util.Random TIE_COIN = new java.util.Random();
+
+	//the last flip: the tied time and the player it chose. Actor.process
+	//re-scans after every park/wake, and a fresh flip on each re-scan would
+	//move the park from one player to the other while the world waits for
+	//input (vanilla's re-scan always lands on the same actor). So a tie is
+	//flipped once per slot: the same pair tied at the same time reuses the
+	//choice. Actor times only grow, so a stale entry never matches a later
+	//slot on this floor; it is cleared on every queue reset (session start
+	//and end). After a floor change (times re-based) a stale entry can match
+	//one tie at most once, reusing an earlier fair flip: still 50/50
+	private static float tieTime = Float.NaN;
+	private static Actor tieChoice = null;
+
+	//a or b, 50/50, sticky for this tied time (NaN never matches)
+	public static Actor tieWinner(Actor a, Actor b, float time) {
+		synchronized (TIE_COIN) {
+			if (tieTime == time && (tieChoice == a || tieChoice == b)) {
+				return tieChoice;
+			}
+			tieTime = time;
+			tieChoice = TIE_COIN.nextBoolean() ? a : b;
+			return tieChoice;
+		}
+	}
+
+	private static void clearTie() {
+		synchronized (TIE_COIN) {
+			tieTime = Float.NaN;
+			tieChoice = null;
+		}
+	}
+
+	//wakeParty, before the release: arm phase 1 if this wake is a resume
+	//from a full pause. Render / net reader thread; the actor thread is
+	//asleep on the parked character, so its fields are stable
+	private static void armPhase() {
+		if (!active || role != Role.HOST) return;
+		Hero hero = Dungeon.hero;
+		PlayerAlly ally = PlayerAlly.findAlly();
+		if (hero == null || ally == null) return;
+		//a full pause: the world is parked on one of the two players...
+		Actor parked = Actor.coopParkedActor();
+		if (parked != hero && parked != ally) return;
+		//...for the metronome, not mid-activation or mid-swing (those parks
+		//are released by the action itself, never by input)
+		if (heroAbilityInFlight || ally.itemInFlight()
+				|| hero.coopSwingInFlight() || ally.attackInFlight()) return;
+		//...and this input leaves both players committed: time resumes
+		if (!partnerCommitted(true) || !partnerCommitted(false)) return;
+		Order ho, ao;
+		synchronized (queueLock) {
+			ho = slotHero;
+			ao = slotAlly;
+		}
+		boolean hOk = phaseEligible(true, hero, ho);
+		boolean aOk = phaseEligible(false, ally, ao);
+		synchronized (queueLock) {
+			clearPhaseLocked();
+			//re-read: an order replaced since the peek is not armed
+			if (hOk && slotHero != ho) hOk = false;
+			if (aOk && slotAlly != ao) aOk = false;
+			if (hOk && aOk) {
+				boolean heroFirst = actsFirst(hero, ally);
+				phaseChars.add(heroFirst ? hero : ally);
+				phaseOrders.add(heroFirst ? ho : ao);
+				phaseChars.add(heroFirst ? ally : hero);
+				phaseOrders.add(heroFirst ? ao : ho);
+			} else if (hOk) {
+				phaseChars.add(hero);
+				phaseOrders.add(ho);
+			} else if (aOk) {
+				phaseChars.add(ally);
+				phaseOrders.add(ao);
+			}
+		}
+	}
+
+	//Actor.process, actor thread, before its normal pick (outside the Actor
+	//lock): the next phase-1 character, or null for the normal pick. Each
+	//entry is used at most once, and only if its character still holds the
+	//same targeted order in its slot with nothing of its own in flight
+	//(an interrupt from an earlier phase-1 resolution, an X, or a new
+	//order drops it here). Cheap when empty: one lock, one size check
+	public static Actor phasePick() {
+		if (!active || role != Role.HOST) return null;
+		synchronized (queueLock) {
+			while (!phaseChars.isEmpty()) {
+				Char ch = phaseChars.remove(0);
+				Order o = phaseOrders.remove(0);
+				boolean heroSide = ch instanceof Hero;
+				if ((heroSide ? slotHero : slotAlly) != o || !ch.isAlive() || isDownedBody(ch)) continue;
+				if (heroSide) {
+					Hero h = (Hero) ch;
+					if (h.curAction != null || heroAbilityInFlight || h.coopSwingInFlight()) continue;
+				} else {
+					PlayerAlly a = (PlayerAlly) ch;
+					if (a.hasOrders() || a.itemInFlight() || a.attackInFlight()) continue;
+				}
+				return ch;
+			}
+		}
+		return null;
 	}
 
 	//***
@@ -4489,7 +5025,11 @@ public class CoopSession {
 		if (role != Role.HOST || Dungeon.hero == null || Dungeon.level == null) return;
 		String data = snapshotFloor();
 		if (data == null) return;
-		netSend("{\"type\":\"floor\",\"data\":\"" + data + "\"}");
+		//coop38 (W10): the interrupt counter rides the snapshot, so the
+		//guest's baseline is known and its FIRST interrupt flashes too (the
+		//"qi" delta is only sent on a change: a baseline learned from it
+		//swallowed the first flash after every join)
+		netSend("{\"type\":\"floor\",\"qi\":\"" + interruptSeq + "\",\"data\":\"" + data + "\"}");
 		//the snapshot carries the full state, so the delta shadow
 		//restarts from here
 		resetShadowToCurrent();
@@ -5260,6 +5800,14 @@ public class CoopSession {
 			}
 		}
 
+		//coop38 (W12): trap one-shot visuals
+		ArrayList<String> tfx = new ArrayList<>();
+		synchronized (trapFxQueue) {
+			while (!trapFxQueue.isEmpty() && tfx.size() < 24) {
+				tfx.add(trapFxQueue.poll());
+			}
+		}
+
 		//coop33 (W9): redraw the host's fog for cells player 2 explored
 		if (hostFogDirty) {
 			hostFogDirty = false;
@@ -5281,7 +5829,7 @@ public class CoopSession {
 				&& emo.length() == 0 && plants.length() == 0 && traps.length() == 0
 				&& blobs.length() == 0 && busy == null && down == null
 				&& visNew.length() == 0 && mapNew.length() == 0
-				&& spriteStates.isEmpty() && texts.isEmpty() && picks.isEmpty()) {
+				&& spriteStates.isEmpty() && texts.isEmpty() && picks.isEmpty() && tfx.isEmpty()) {
 			return;
 		}
 		StringBuilder msg = new StringBuilder("{\"type\":\"delta\"");
@@ -5320,6 +5868,15 @@ public class CoopSession {
 			msg.append(",\"txt\":[");
 			String sep = "";
 			for (String t : texts) {
+				msg.append(sep).append(t);
+				sep = ",";
+			}
+			msg.append(']');
+		}
+		if (!tfx.isEmpty()) {
+			msg.append(",\"tfx\":[");
+			String sep = "";
+			for (String t : tfx) {
 				msg.append(sep).append(t);
 				sep = ",";
 			}
@@ -5382,6 +5939,12 @@ public class CoopSession {
 			if (!picks.isEmpty()) {
 				synchronized (pickQueue) {
 					for (int i = picks.size() - 1; i >= 0; i--) pickQueue.addFirst(picks.get(i));
+				}
+			}
+			//coop38 (W12): same for trap visuals (a trap his step pressed)
+			if (!tfx.isEmpty()) {
+				synchronized (trapFxQueue) {
+					for (int i = tfx.size() - 1; i >= 0; i--) trapFxQueue.addFirst(tfx.get(i));
 				}
 			}
 			return;
@@ -5610,6 +6173,181 @@ public class CoopSession {
 	//guest, render thread (delta): the host's pickups, attributed. The
 	//guest is player 2: his own pickups fly to his bag / journal button
 	//(vanilla's look), player 1's to player 1's sprite when it is shown
+	//***
+	// coop38 (W12): trap one-shot visuals on the guest
+	//***
+
+	//A trap's activate() makes its one-shot visuals inline (CellEmitter
+	//bursts, splashes, a screen flash or shake), on the HOST's screen only:
+	//they are in no stream. Gases and fire cross as blobs, summoned mobs as
+	//spawns, damage as hp, sounds as sounds; these did not. The host now
+	//queues one event per triggered trap (Trap.trigger -> trapFx: kind +
+	//cell), and the guest replays that trap's vanilla visual at the cell,
+	//gated on its own sight (player 2's), as vanilla gates on heroFOV.
+	//Display only: nothing on the guest simulates.
+	//Audit (the traps with a one-shot visual of their own, by kind index):
+	private static final String[] TRAP_FX = {
+			"AlarmTrap", "GuardianTrap",                          //0,1 scream
+			"BurningTrap", "BlazingTrap",                         //2,3 flame bursts
+			"ChillingTrap", "FrostTrap",                          //4,5 ice splash
+			"CursingTrap", "WeakeningTrap",                       //6,7 shadow
+			"DisarmingTrap", "TeleportationTrap", "GatewayTrap",  //8-10 light
+			"WarpingTrap", "DistortionTrap",                      //11,12 light
+			"FlashingTrap",                                       //13 screen flash
+			"FlockTrap",                                          //14 wool
+			"OozeTrap",                                           //15 ooze splash
+			"GeyserTrap",                                         //16 geyser
+			"GrimTrap",                                           //17 shadow
+			"PitfallTrap",                                        //18 pit particles
+			"RockfallTrap", "GnollRockfallTrap",                  //19,20 rocks + shake
+			"ExplosiveTrap"                                       //21 blast + smoke
+	};
+	//Not here, already visible on the guest through a stream: the gas
+	//traps (Toxic, Confusion, Corrosion, Paralytic via blobs), Shocking and
+	//Storm (Electricity blob), Summoning (spawns), Gripping (bleeding/hp).
+	//Not replayed (needs the host's target, which the trap code picks
+	//inside activate): DisintegrationTrap's death ray and GrimTrap's bolt
+	//to its victim (the victim's damage still shows), and the dart traps'
+	//dart sprite (Worn/Poison/Tengu dart traps).
+	private static final ArrayDeque<String> trapFxQueue = new ArrayDeque<>();
+
+	//host, actor thread: Trap.trigger, right after activate()
+	public static void trapFx(Object trap, int pos) {
+		if (!active || role != Role.HOST || !started || trap == null) return;
+		String n = trap.getClass().getSimpleName();
+		int kind = -1;
+		for (int i = 0; i < TRAP_FX.length; i++) {
+			if (TRAP_FX[i].equals(n)) {
+				kind = i;
+				break;
+			}
+		}
+		if (kind < 0) return;
+		synchronized (trapFxQueue) {
+			if (trapFxQueue.size() < 24) trapFxQueue.add("[" + kind + "," + pos + "]");
+		}
+		wakeDeltaThread();
+	}
+
+	//guest, render thread
+	private static void applyTrapFx(String body) {
+		if (!(ShatteredPixelDungeon.scene() instanceof GameScene) || Dungeon.level == null) return;
+		for (String entry : splitTopLevel(body)) {
+			ArrayList<String> f = splitTopLevel(stripBrackets(entry));
+			if (f.size() < 2) continue;
+			int kind = leafInt(f.get(0), -1);
+			int cell = leafInt(f.get(1), -1);
+			if (kind < 0 || kind >= TRAP_FX.length || cell < 0 || cell >= Dungeon.level.length()) continue;
+			try {
+				replayTrapFx(kind, cell);
+			} catch (RuntimeException e) {
+				//cosmetic only: never let a visual break the delta
+			}
+		}
+	}
+
+	//the non-solid cells within r (Chebyshev) of cell, the trap's area as
+	//its activate() draws it (a 3x3 or radius-2 burst)
+	private static ArrayList<Integer> trapArea(int cell, int r) {
+		ArrayList<Integer> out = new ArrayList<>();
+		Level level = Dungeon.level;
+		int w = level.width();
+		int cx = cell % w, cy = cell / w;
+		for (int dy = -r; dy <= r; dy++) {
+			for (int dx = -r; dx <= r; dx++) {
+				int x = cx + dx, y = cy + dy;
+				if (x < 0 || y < 0 || x >= w || y >= level.height()) continue;
+				int c = x + y * w;
+				if (!level.solid[c]) out.add(c);
+			}
+		}
+		return out;
+	}
+
+	private static boolean guestSees(int cell) {
+		boolean[] fov = Dungeon.level.heroFOV;
+		return fov != null && cell >= 0 && cell < fov.length && fov[cell];
+	}
+
+	private static void replayTrapFx(int kind, int cell) {
+		if (!guestSees(cell)) return;
+		switch (kind) {
+			case 0: case 1:
+				com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.center(cell).start(
+						com.shatteredpixel.shatteredpixeldungeon.effects.Speck.factory(
+								com.shatteredpixel.shatteredpixeldungeon.effects.Speck.SCREAM), 0.3f, 3);
+				break;
+			case 2: case 3:
+				for (int c : trapArea(cell, kind == 3 ? 2 : 1)) {
+					if (guestSees(c)) com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(c).burst(
+							com.shatteredpixel.shatteredpixeldungeon.effects.particles.FlameParticle.FACTORY, 5);
+				}
+				break;
+			case 4: case 5:
+				com.shatteredpixel.shatteredpixeldungeon.effects.Splash.at(cell, 0xFFB2D6FF, 5);
+				break;
+			case 6: case 7:
+				com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(cell).burst(
+						com.shatteredpixel.shatteredpixeldungeon.effects.particles.ShadowParticle.UP, 5);
+				break;
+			case 8: case 9: case 10: case 11: case 12:
+				com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(cell).burst(
+						com.shatteredpixel.shatteredpixeldungeon.effects.Speck.factory(
+								com.shatteredpixel.shatteredpixeldungeon.effects.Speck.LIGHT), 4);
+				break;
+			case 13:
+				GameScene.flash(0x80FFFFFF);
+				break;
+			case 14:
+				for (int c : trapArea(cell, 1)) {
+					if (guestSees(c)) com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(c).burst(
+							com.shatteredpixel.shatteredpixeldungeon.effects.Speck.factory(
+									com.shatteredpixel.shatteredpixeldungeon.effects.Speck.WOOL), 4);
+				}
+				break;
+			case 15:
+				for (int c : trapArea(cell, 1)) {
+					if (guestSees(c)) com.shatteredpixel.shatteredpixeldungeon.effects.Splash.at(c, 0x000000, 5);
+				}
+				break;
+			case 16:
+				com.shatteredpixel.shatteredpixeldungeon.effects.Splash.at(
+						com.shatteredpixel.shatteredpixeldungeon.tiles.DungeonTilemap.tileCenterToWorld(cell),
+						-com.watabou.utils.PointF.PI / 2, com.watabou.utils.PointF.PI / 2, 0x5bc1e3, 100, 0.01f);
+				break;
+			case 17:
+				com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(cell).burst(
+						com.shatteredpixel.shatteredpixeldungeon.effects.particles.ShadowParticle.UP, 10);
+				break;
+			case 18:
+				for (int c : trapArea(cell, 1)) {
+					if (guestSees(c)) com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.floor(c).burst(
+							com.shatteredpixel.shatteredpixeldungeon.effects.particles.PitfallParticle.FACTORY4, 8);
+				}
+				break;
+			case 19: case 20: {
+				int w = Dungeon.level.width();
+				for (int c : trapArea(cell, 1)) {
+					if (guestSees(c) && c - w >= 0) com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(c - w).start(
+							com.shatteredpixel.shatteredpixeldungeon.effects.Speck.factory(
+									com.shatteredpixel.shatteredpixeldungeon.effects.Speck.ROCK), 0.07f, 10);
+				}
+				com.shatteredpixel.shatteredpixeldungeon.scenes.PixelScene.shake(3, 0.7f);
+				break;
+			}
+			case 21:
+				com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.center(cell).burst(
+						com.shatteredpixel.shatteredpixeldungeon.effects.particles.BlastParticle.FACTORY, 30);
+				for (int c : trapArea(cell, 1)) {
+					if (guestSees(c)) com.shatteredpixel.shatteredpixeldungeon.effects.CellEmitter.get(c).burst(
+							com.shatteredpixel.shatteredpixeldungeon.effects.particles.SmokeParticle.FACTORY, 4);
+				}
+				break;
+			default:
+				break;
+		}
+	}
+
 	private static void applyPickups(String body) {
 		for (String entry : splitTopLevel(body)) {
 			ArrayList<String> f = splitTopLevel(stripBrackets(entry));
@@ -5647,6 +6385,10 @@ public class CoopSession {
 	}
 
 	private static void resetSyncState() {
+		//coop38 (W5): per-session class-pick state, both roles
+		allyClassReceived = false;
+		guestPickedClass = null;
+		guestClassWnd = null;
 		synchronized (deltaLock) {
 			shadowEnts.clear();
 			shadowHeaps.clear();
@@ -5678,6 +6420,9 @@ public class CoopSession {
 		}
 		synchronized (textQueue) {
 			textQueue.clear();
+		}
+		synchronized (trapFxQueue) { //coop38 (W12)
+			trapFxQueue.clear();
 		}
 		synchronized (pickQueue) { //coop37 (W2)
 			pickQueue.clear();
@@ -6068,6 +6813,10 @@ public class CoopSession {
 		body = arrayBody(line, "pick");
 		if (body != null) applyPickups(body);
 
+		//coop38 (W12): trap one-shot visuals
+		body = arrayBody(line, "tfx");
+		if (body != null) applyTrapFx(body);
+
 		//coop35 (W1): player 2's own sheet (inventory, level, class)
 		String allySheetData = jsonStr(line, "allySheet");
 		if (allySheetData != null) applyAllySheet(allySheetData);
@@ -6374,7 +7123,15 @@ public class CoopSession {
 			AttackIndicator.updateState();
 		}
 
-		if ((allyMoved || cellsChanged) && ShatteredPixelDungeon.scene() instanceof GameScene) {
+		//coop38 (W7): on EVERY applied batch, not only when player 2 moved
+		//or terrain changed. His sight also changes with what the batch can
+		//carry besides those: blobs that block vision (smoke, darkness),
+		//his own buffs (Blindness ending, Light, Magical Sight, Shadows), a
+		//revive, his view distance. Recomputing only on a move left his
+		//screen dark until his next action. A batch is only sent when
+		//something changed, and the shadowcast is the same per-step cost
+		//vanilla pays on every hero step
+		if (ShatteredPixelDungeon.scene() instanceof GameScene) {
 			//fog follows player 2: recompute it from the ally,
 			//which is what Dungeon.observe does with the guest's
 			//viewer (observe also refreshes the scene's fog and

@@ -597,6 +597,25 @@ public abstract class Mob extends Char {
 		return true;
 	}
 
+	//multiplayer fork (coop38 W13): player 2 in a session. cellIsPathable
+	//lets him ENTER any visible-trap or well cell (coop34
+	//CoopSession.playerMayEnter, target-blind), which is right for the
+	//order's own target but wrong for a transit step: stepping into a well
+	//USES it. Two transit steps skipped CoopSession.playerMayPathOver (the
+	//target-aware rule the route search uses): the step-around below (the
+	//next path cell is blocked, e.g. by a mob, and a well was the only other
+	//cell next to both him and the following path cell) and a path kept
+	//after its target changed (the path-adjust branch re-adds the OLD
+	//target, which could be a well, as an intermediate). A well is never a
+	//transit step now; entering one only happens as the order's target.
+	//Traps stay crossable (owner's coop34 rule); chasms were never
+	//enterable. False for every other mob and offline
+	private boolean coopTransitBlocked( int cell, int target ){
+		return CoopSession.playerTrapPathing(this)
+				&& !Dungeon.level.passable[cell]
+				&& !CoopSession.playerMayPathOver(this, cell, target);
+	}
+
 	protected boolean getCloser( int target ) {
 		
 		if (rooted || target == pos || !Dungeon.level.insideMap(target)) {
@@ -665,14 +684,15 @@ public abstract class Mob extends Char {
 			//checks if the next cell along the current path can be stepped into
 			if (!newPath) {
 				int nextCell = path.removeFirst();
-				if (!cellIsPathable(nextCell)) {
+				//multiplayer fork (coop38 W13): see coopTransitBlocked
+				if (!cellIsPathable(nextCell) || coopTransitBlocked(nextCell, target)) {
 
 					newPath = true;
 					//If the next cell on the path can't be moved into, see if there is another cell that could replace it
 					if (!path.isEmpty()) {
 						for (int i : PathFinder.NEIGHBOURS8) {
 							if (Dungeon.level.adjacent(pos, nextCell + i) && Dungeon.level.adjacent(nextCell + i, path.getFirst())) {
-								if (cellIsPathable(nextCell+i)){
+								if (cellIsPathable(nextCell+i) && !coopTransitBlocked(nextCell+i, target)){
 									path.addFirst(nextCell+i);
 									newPath = false;
 									break;

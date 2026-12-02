@@ -113,6 +113,12 @@ public class PlayerAlly extends DirectableAlly {
 		kitGiven = true;
 	}
 
+	//coop38 (W5): CoopSession.repairAllyKit only (a kit marked given on a
+	//sheet whose class init never ran)
+	public void coopClearKitGiven() {
+		kitGiven = false;
+	}
+
 	//time an item action / pickup charged to the sheet (CoopAllyHero.spend):
 	//lands on this body's clock, exactly where vanilla's hero.spend lands
 	public void coopSpendFromSheet(float time) {
@@ -996,8 +1002,14 @@ public class PlayerAlly extends DirectableAlly {
 		//coop35: keep the sheet's view of the body fresh each turn, and
 		//hand out the class starting kit once (host, class picked)
 		sheet.syncFromBody();
+		//coop38 (W5): a kit marked given on a classless sheet is re-granted
+		if (CoopSession.active && CoopSession.isHost()) CoopSession.repairAllyKit(this);
 		if (CoopSession.active && CoopSession.isHost() && !kitGiven && chosenClass != null) {
 			CoopSession.ensureAllyKit(this);
+		}
+		//coop38 (W2): his sheet's time-driven buffs stay scheduled
+		if (CoopSession.active && CoopSession.isHost()) {
+			sheet.coopEnsureBuffsScheduled();
 		}
 
 		//same FOV upkeep Char.act performs, so our pathfinding works

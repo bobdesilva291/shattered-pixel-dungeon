@@ -110,7 +110,7 @@ public class WndGame extends Window {
 			}
 		});
 		curBtn.icon(Icons.get(Icons.DISPLAY));
-		if (SPDSettings.intro()) curBtn.enable(false);
+		if (com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.tutorialOn()) curBtn.enable(false); //multiplayer fork (coop38 W8)
 
 		resize( WIDTH, pos );
 	}

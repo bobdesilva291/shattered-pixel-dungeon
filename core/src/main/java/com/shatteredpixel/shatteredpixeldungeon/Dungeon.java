@@ -946,7 +946,10 @@ public class Dungeon {
 	//controlled the game's field of view is that character's instead.
 	public static Char viewer(){
 		PlayerAlly ally = PlayerAlly.findAlly();
-		if (ally != null && ally.isControlled() && ally.isAlive()){
+		//multiplayer fork (coop38 W7): a DOWNED player 2 (online only, HP 0,
+		//so not isAlive) still sees from his own body on the guest; before
+		//this his screen switched to player 1's sight while he lay there
+		if (ally != null && ally.isControlled() && (ally.isAlive() || ally.isDowned())){
 			return ally;
 		}
 		return hero;

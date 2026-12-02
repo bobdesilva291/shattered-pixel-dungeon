@@ -101,6 +101,9 @@ public abstract class Trap implements Bundlable {
 			Bestiary.setSeen(getClass());
 			Bestiary.countEncounter(getClass());
 			activate();
+			//multiplayer fork (coop38 W12): the guest replays this trap's
+			//one-shot visual (host, session only; no-op offline)
+			com.shatteredpixel.shatteredpixeldungeon.coop.CoopSession.trapFx(this, pos);
 		}
 	}
 

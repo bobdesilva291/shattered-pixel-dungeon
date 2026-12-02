@@ -47,7 +47,38 @@ public class PlayerAllySprite extends MobSprite {
 		idle();
 	}
 
-	private static String allySpritesheet() {
+	//multiplayer fork (coop38 W6): the Hero sheet whose gear this sprite
+	//shows: player 2's own (the host's live sheet; the guest's synced display
+	//copy, resent whenever his gear changes). Session only; null otherwise
+	private com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero ownerSheet() {
+		if (!CoopSession.active || !(ch instanceof PlayerAlly)) return null;
+		if (CoopSession.isGuest()) {
+			com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero g = CoopSession.guestSheet();
+			if (g != null) return g;
+		}
+		return ((PlayerAlly) ch).sheet();
+	}
+
+	//coop38 (W6): his armor's appearance tier (Hero.tier, the value
+	//HeroSprite.updateArmor reads for the hero). Before coop38 this sprite
+	//always used row 0 (no armor), whatever he wore. Offline: 0, unchanged
+	private int appearanceTier() {
+		com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero s = ownerSheet();
+		if (s == null) return 0;
+		try {
+			return s.tier();
+		} catch (RuntimeException e) {
+			return 0;
+		}
+	}
+
+	private String allySpritesheet() {
+		//coop38 (W6): in a session, his sheet's class once his class init ran
+		//(the static pick below can be stale or unset on either screen)
+		com.shatteredpixel.shatteredpixeldungeon.actors.hero.Hero s = ownerSheet();
+		if (s != null && CoopSession.hasClassTalents(s)) {
+			return s.heroClass.spritesheet();
+		}
 		//multiplayer fork (phase 2): use player 2's picked class once chosen,
 		//otherwise fall back to a class the hero isn't, for readability
 		if (PlayerAlly.chosenClass != null) {
@@ -92,6 +123,7 @@ public class PlayerAllySprite extends MobSprite {
 		}
 		texture( allySpritesheet() );
 		updateArmor();
+		appliedLook = lookKey();
 		Animation next;
 		switch (which) {
 			case 1: next = run; break;
@@ -116,7 +148,7 @@ public class PlayerAllySprite extends MobSprite {
 	}
 
 	public void updateArmor() {
-		TextureFilm film = new TextureFilm(HeroSprite.tiers(), 0, FRAME_WIDTH, FRAME_HEIGHT);
+		TextureFilm film = new TextureFilm(HeroSprite.tiers(), appearanceTier(), FRAME_WIDTH, FRAME_HEIGHT);
 
 		idle = new Animation(1, true);
 		idle.frames(film, 0, 0, 0, 1, 0, 0, 1, 1);
@@ -140,6 +172,26 @@ public class PlayerAllySprite extends MobSprite {
 	}
 
 	private RectF downedFrame;
+
+	//coop38 (W6): the class sheet + armor tier last applied. HeroSprite is
+	//refreshed by the equip paths (updateArmorSprite) on the host only; the
+	//guest learns of his gear only through sheet resends, and a kit grant or
+	//class pick changes it too. So in a session the sprite re-checks its look
+	//every frame (a string compare) and refreshes when it changed, on both
+	//screens. Offline: never runs
+	private String appliedLook = null;
+
+	private String lookKey() {
+		return allySpritesheet() + "#" + appearanceTier();
+	}
+
+	@Override
+	public void update() {
+		super.update();
+		if (CoopSession.active && ch != null && parent != null) {
+			if (!lookKey().equals(appliedLook)) refreshAppearance();
+		}
+	}
 
 	@Override
 	protected RectF coopDownedFrame() {

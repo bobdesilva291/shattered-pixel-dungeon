@@ -143,7 +143,9 @@ public class HolyTome extends Artifact {
 	}
 
 	public boolean canCast( Hero hero, ClericSpell spell ){
-		return (isEquipped(hero) || (Dungeon.hero.hasTalent(Talent.LIGHT_READING) && hero.belongings.contains(this)))
+		//multiplayer fork (coop38 W2): the caster's talent (player 2's
+		//sheet for his tome; vanilla read Dungeon.hero, the same hero offline)
+		return (isEquipped(hero) || (hero.hasTalent(Talent.LIGHT_READING) && hero.belongings.contains(this)))
 				&& hero.buff(MagicImmune.class) == null
 				&& charge >= spell.chargeUse(hero)
 				&& spell.canCast(hero);
@@ -292,8 +294,15 @@ public class HolyTome extends Artifact {
 					float turnsToCharge = (45 - missing);
 					turnsToCharge /= rechargeSpeedMultiplier(target);
 					float chargeToGain = (1f / turnsToCharge);
-					if (!isEquipped(Dungeon.hero)){
-						chargeToGain *= 0.75f*Dungeon.hero.pointsInTalent(Talent.LIGHT_READING)/3f;
+					//multiplayer fork (coop38 W2): the charger's owner (its
+					//Hero target: player 2's sheet for his item, the hero
+					//otherwise). Vanilla read Dungeon.hero = player 1, so
+					//player 2's equipped item counted as unequipped and its
+					//gain was scaled by player 1's talent points (0: never
+					//recharged). Offline target == Dungeon.hero: identical
+					Hero coopOwner = target instanceof Hero ? (Hero) target : Dungeon.hero;
+					if (!isEquipped(coopOwner)){
+						chargeToGain *= 0.75f*coopOwner.pointsInTalent(Talent.LIGHT_READING)/3f;
 					}
 					partialCharge += chargeToGain;
 				}
